@@ -1,9 +1,12 @@
 from importlib.metadata import version as package_version
+from typing import Annotated
 
 import psycopg
 import typer
 
 from faredesk.db import check_database, get_connection
+from faredesk.llm import Effort, LLMError, stop_warning
+from faredesk.llm import ask as ask_model
 
 app = typer.Typer()
 
@@ -31,3 +34,38 @@ def db_check() -> None:
         raise typer.Exit(code=1) from error
     typer.echo(f"Postgres version: {status.server_version}")
     typer.echo(f"vector extension: {'installed' if status.has_vector else 'missing'}")
+
+
+@app.command()
+def ask(
+    text: Annotated[str, typer.Argument(help="Prompt to send.")],
+    model: Annotated[str, typer.Option(help="Model ID.")] = "claude-haiku-5-5",
+    max_tokens: Annotated[int, typer.Option(min=1, help="Output token limit.")] = 1024,
+    effort: Annotated[Effort, typer.Option(help="Effort level.")] = Effort.LOW,
+    stream: Annotated[
+        bool, typer.Option("--stream", help="Print the answer as it arrives.")
+    ] = False,
+) -> None:
+    """Ask the model a question and show token usage and cost."""
+    try:
+        result = ask_model(
+            text,
+            model=model,
+            max_tokens=max_tokens,
+            effort=effort,
+            stream=stream,
+            on_text=lambda chunk: typer.echo(chunk, nl=False),
+        )
+    except (ValueError, LLMError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    # A streamed answer is already on screen; only the final newline is missing.
+    typer.echo("" if stream else result.text)
+    warning = stop_warning(result.stop_reason)
+    if warning is not None:
+        typer.echo(f"Warning: {warning}", err=True)
+    typer.echo(
+        f"Input tokens: {result.usage.input_tokens} | "
+        f"Output tokens: {result.usage.output_tokens} | "
+        f"Cost: ${result.cost_usd:.6f}"
+    )
