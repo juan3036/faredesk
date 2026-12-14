@@ -1,0 +1,36 @@
+import psycopg
+from psycopg.rows import class_row
+from pydantic import BaseModel
+
+from faredesk.config import Settings
+
+CONNECT_TIMEOUT_SECONDS = 5
+
+
+class DatabaseStatus(BaseModel):
+    """Result of the database health check."""
+
+    server_version: str
+    has_vector: bool
+
+
+def get_connection() -> psycopg.Connection:
+    """Open a new connection to the database configured in DATABASE_URL."""
+    settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
+    return psycopg.connect(
+        settings.database_url.get_secret_value(),
+        connect_timeout=CONNECT_TIMEOUT_SECONDS,
+    )
+
+
+def check_database(connection: psycopg.Connection) -> DatabaseStatus:
+    """Read the server version and whether the vector extension is installed."""
+    query = """
+        SELECT current_setting('server_version') AS server_version,
+               EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') AS has_vector
+    """
+    with connection.cursor(row_factory=class_row(DatabaseStatus)) as cursor:
+        status = cursor.execute(query).fetchone()
+    if status is None:
+        raise RuntimeError("The database status query returned no rows.")
+    return status
