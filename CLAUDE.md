@@ -10,3 +10,6 @@
 - Small, testable functions.
 - Do not use LangChain or LangGraph.
 - After every change, explain in Spanish (in the chat, not in repository files) what was done, comparing it with C#/.NET when applicable.
+
+## Note
+Claude Code sessions cannot run or start Claude SDK sessions that requires the use of the ANTHROPIC_API_KEY without explicit approval.
