@@ -1,4 +1,5 @@
 from importlib.metadata import version as package_version
+from pathlib import Path
 from typing import Annotated
 
 import psycopg
@@ -7,6 +8,7 @@ import typer
 from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, stop_warning
 from faredesk.llm import ask as ask_model
+from faredesk.seed import SeedError, load_bookings, upsert_bookings
 
 app = typer.Typer()
 
@@ -34,6 +36,26 @@ def db_check() -> None:
         raise typer.Exit(code=1) from error
     typer.echo(f"Postgres version: {status.server_version}")
     typer.echo(f"vector extension: {'installed' if status.has_vector else 'missing'}")
+
+
+@app.command()
+def db_seed(
+    path: Annotated[Path, typer.Option(help="JSON Lines file with the bookings.")] = Path(
+        "data/bookings.jsonl"
+    ),
+) -> None:
+    """Validate the bookings in a file and insert or update them in the database."""
+    try:
+        bookings = load_bookings(path)
+        with get_connection() as connection:
+            upsert_bookings(connection, bookings)
+    except SeedError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(f"Seeded {len(bookings)} bookings from {path}.")
 
 
 @app.command()
