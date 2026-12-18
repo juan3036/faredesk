@@ -45,6 +45,17 @@ def stop_warning(stop_reason: str | None) -> str | None:
     return None
 
 
+def to_llm_error(error: anthropic.APIError) -> LLMError:
+    """Turn an SDK error into an LLMError with a message for the user."""
+    if isinstance(error, anthropic.RateLimitError):
+        return LLMError(f"Rate limit reached, try again later: {error.message}")
+    if isinstance(error, anthropic.APIConnectionError):
+        return LLMError(f"Could not connect to the API: {error.message}")
+    if isinstance(error, anthropic.APIStatusError):
+        return LLMError(f"API error {error.status_code}: {error.message}")
+    return LLMError(f"API error: {error.message}")
+
+
 def get_client() -> anthropic.Anthropic:
     """Build a client with the API key from the environment or the .env file."""
     settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
@@ -90,12 +101,8 @@ def ask(
             )
     except ValidationError as error:
         raise LLMError(f"Invalid settings: {error}") from error
-    except anthropic.RateLimitError as error:
-        raise LLMError(f"Rate limit reached, try again later: {error.message}") from error
-    except anthropic.APIConnectionError as error:
-        raise LLMError(f"Could not connect to the API: {error.message}") from error
-    except anthropic.APIStatusError as error:
-        raise LLMError(f"API error {error.status_code}: {error.message}") from error
+    except anthropic.APIError as error:
+        raise to_llm_error(error) from error
 
     return AskResult(
         text=extract_text(message),

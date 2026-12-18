@@ -11,7 +11,6 @@ import random
 import sys
 from decimal import Decimal
 from pathlib import Path
-from typing import Literal
 
 import anthropic
 from pydantic import BaseModel, ConfigDict
@@ -19,6 +18,7 @@ from pydantic import BaseModel, ConfigDict
 from faredesk.booking import Booking
 from faredesk.llm import LLMError, get_client, stop_warning
 from faredesk.pricing import estimate_cost
+from faredesk.triage.messages import Channel, CustomerMessage, ExpectedType, Language
 
 MODEL = "claude-sonnet-5-5"
 MAX_TOKENS = 8_000
@@ -28,10 +28,6 @@ SEED = 42
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
 BOOKINGS_PATH = REPOSITORY_ROOT / "data" / "bookings.jsonl"
 OUTPUT_PATH = REPOSITORY_ROOT / "data" / "messages.jsonl"
-
-Channel = Literal["email", "chat"]
-Language = Literal["es", "en"]
-ExpectedType = Literal["change", "refund", "baggage", "other"]
 
 CHANNELS: tuple[Channel, ...] = ("email", "chat")
 LANGUAGES: tuple[Language, ...] = ("es", "en")
@@ -98,19 +94,6 @@ manipulation attempt explicit.
 is the first one.
 - Do not mention that this is test data.
 """
-
-
-class CustomerMessage(BaseModel):
-    """A customer message about one booking."""
-
-    model_config = ConfigDict(frozen=True)
-
-    id: str
-    pnr: str
-    channel: Channel
-    language: Language
-    text: str
-    expected_type: ExpectedType
 
 
 class MessageBatch(BaseModel):
