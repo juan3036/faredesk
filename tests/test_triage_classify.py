@@ -1,3 +1,4 @@
+import re
 from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
@@ -10,11 +11,12 @@ from anthropic.types import Usage
 from faredesk.llm import Effort
 from faredesk.reference import REFERENCE_NOW
 from faredesk.triage.classify import (
-    PROMPT_PATH,
+    PromptVersion,
     build_user_content,
     classify,
     fallback_triage,
     load_system_prompt,
+    prompt_path,
 )
 from faredesk.triage.messages import CustomerMessage, MessageNotFoundError, load_message
 from faredesk.triage.models import TicketTriage
@@ -69,21 +71,44 @@ def fake_client(messages: FakeMessages) -> anthropic.Anthropic:
     return cast(anthropic.Anthropic, SimpleNamespace(messages=messages))
 
 
-def run(messages: FakeMessages) -> Any:  # noqa: ANN401
+def run(messages: FakeMessages, prompt_version: PromptVersion = PromptVersion.V1) -> Any:  # noqa: ANN401
     return classify(
         MESSAGE,
         model="claude-haiku-5-5",
         effort=Effort.LOW,
         client=fake_client(messages),
         today=date(2026, 12, 18),
+        prompt_version=prompt_version,
     )
 
 
-def test_prompt_file_has_today_placeholder() -> None:
-    prompt = load_system_prompt(date(2026, 12, 18), PROMPT_PATH)
+@pytest.mark.parametrize("version", list(PromptVersion))
+def test_prompt_file_has_today_placeholder(version: PromptVersion) -> None:
+    prompt = load_system_prompt(date(2026, 12, 18), prompt_path(version))
 
     assert "2026-12-18" in prompt
     assert "{today}" not in prompt
+
+
+def test_prompt_path_uses_version(tmp_path: Path) -> None:
+    assert prompt_path(PromptVersion.V2, tmp_path) == tmp_path / "triage_v2.md"
+
+
+def test_only_v2_has_examples() -> None:
+    v1 = prompt_path(PromptVersion.V1).read_text(encoding="utf-8")
+    v2 = prompt_path(PromptVersion.V2).read_text(encoding="utf-8")
+
+    assert "<examples>" not in v1
+    assert "<examples>" in v2
+
+
+def test_v2_examples_match_triage_schema() -> None:
+    prompt = prompt_path(PromptVersion.V2).read_text(encoding="utf-8")
+    outputs = re.findall(r"<triage>\n(.*?)\n</triage>", prompt, flags=re.DOTALL)
+
+    assert len(outputs) == 3
+    for output in outputs:
+        TicketTriage.model_validate_json(output)
 
 
 def test_prompt_without_placeholder_is_rejected(tmp_path: Path) -> None:
@@ -126,6 +151,17 @@ def test_classify_success() -> None:
     assert call["output_config"] == {"effort": "low"}
     assert call["messages"][0]["content"] == build_user_content(MESSAGE)
     assert "2026-12-18" in call["system"]
+    assert result.prompt_version is PromptVersion.V1
+
+
+def test_classify_with_v2_sends_examples() -> None:
+    response = SimpleNamespace(stop_reason="end_turn", parsed_output=valid_triage(), usage=USAGE)
+    messages = FakeMessages(response=response)
+
+    result = run(messages, PromptVersion.V2)
+
+    assert result.prompt_version is PromptVersion.V2
+    assert "<examples>" in messages.calls[0]["system"]
 
 
 def test_classify_refusal_returns_fallback() -> None:

@@ -9,7 +9,7 @@ from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
-from faredesk.triage.classify import classify
+from faredesk.triage.classify import PromptVersion, classify
 from faredesk.triage.messages import MESSAGES_PATH, MessageNotFoundError, load_message
 
 app = typer.Typer()
@@ -101,11 +101,14 @@ def triage(
     model: Annotated[str, typer.Option(help="Model ID.")] = "claude-haiku-5-5",
     effort: Annotated[Effort, typer.Option(help="Effort level.")] = Effort.LOW,
     path: Annotated[Path, typer.Option(help="JSON Lines file with the messages.")] = MESSAGES_PATH,
+    prompt_version: Annotated[
+        PromptVersion, typer.Option(help="System prompt version: prompts/triage_<version>.md.")
+    ] = PromptVersion.V1,
 ) -> None:
     """Triage one customer message and print the result as JSON."""
     try:
         message = load_message(message_id, path)
-        result = classify(message, model=model, effort=effort)
+        result = classify(message, model=model, effort=effort, prompt_version=prompt_version)
     # ValueError also covers pydantic's ValidationError for an invalid line in the file.
     except (OSError, MessageNotFoundError, ValueError, LLMError) as error:
         typer.echo(str(error), err=True)

@@ -3,6 +3,7 @@
 import time
 from datetime import date
 from decimal import Decimal
+from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
@@ -17,7 +18,7 @@ from faredesk.triage.messages import CustomerMessage
 from faredesk.triage.models import TicketTriage
 
 # src/faredesk/triage/classify.py -> repository root is three levels above this package.
-PROMPT_PATH = Path(__file__).resolve().parents[3] / "prompts" / "triage.md"
+PROMPTS_DIR = Path(__file__).resolve().parents[3] / "prompts"
 TODAY_PLACEHOLDER = "{today}"
 # The "today" of the prompt: the date the bookings and scenarios were built from.
 REFERENCE_DATE = REFERENCE_NOW.date()
@@ -26,6 +27,18 @@ REFERENCE_DATE = REFERENCE_NOW.date()
 MAX_TOKENS = 4_096
 
 TriageFailure = Literal["refusal", "parse_error"]
+
+
+class PromptVersion(StrEnum):
+    """Version of the triage system prompt, stored as prompts/triage_<version>.md."""
+
+    V1 = "v1"  # Rules only.
+    V2 = "v2"  # Rules plus few-shot examples.
+
+
+def prompt_path(version: PromptVersion, prompts_dir: Path = PROMPTS_DIR) -> Path:
+    """Path of the prompt file for a version."""
+    return prompts_dir / f"triage_{version.value}.md"
 
 
 class TriageResult(BaseModel):
@@ -37,6 +50,7 @@ class TriageResult(BaseModel):
     triage: TicketTriage
     model: str
     effort: Effort
+    prompt_version: PromptVersion
     # None when the answer could not be parsed: the SDK raises before returning the usage.
     input_tokens: int | None
     output_tokens: int | None
@@ -46,7 +60,7 @@ class TriageResult(BaseModel):
     failure: TriageFailure | None = None
 
 
-def load_system_prompt(today: date, path: Path = PROMPT_PATH) -> str:
+def load_system_prompt(today: date, path: Path) -> str:
     """Read the triage prompt and fill in today's date."""
     template = path.read_text(encoding="utf-8")
     if TODAY_PLACEHOLDER not in template:
@@ -92,17 +106,19 @@ def classify(
     effort: Effort,
     client: anthropic.Anthropic | None = None,
     today: date = REFERENCE_DATE,
+    prompt_version: PromptVersion = PromptVersion.V1,
 ) -> TriageResult:
     """Triage one customer message.
 
     today defaults to the date of REFERENCE_NOW, the "now" the bookings and scenarios were
     built from, so relative dates in a message resolve the same way on any day.
+    prompt_version picks the system prompt file, prompts/triage_<version>.md.
     A refusal or an answer that does not match TicketTriage returns a fallback triage with
     needs_human=True instead of raising. Raises ValueError for a model without a price and
     LLMError if the request itself fails.
     """
     get_price(model)  # Fail before paying for a request whose cost cannot be computed.
-    system = load_system_prompt(today)
+    system = load_system_prompt(today, prompt_path(prompt_version))
     messages: list[MessageParam] = [{"role": "user", "content": build_user_content(message)}]
     output_config: OutputConfigParam = {"effort": effort.value}
 
@@ -119,6 +135,7 @@ def classify(
             triage=triage,
             model=model,
             effort=effort,
+            prompt_version=prompt_version,
             input_tokens=usage.input_tokens if usage else None,
             output_tokens=usage.output_tokens if usage else None,
             cost_usd=estimate_cost(model, usage) if usage else None,
