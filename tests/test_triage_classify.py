@@ -1,3 +1,4 @@
+import asyncio
 import re
 from datetime import date
 from pathlib import Path
@@ -12,6 +13,7 @@ from faredesk.llm import Effort
 from faredesk.reference import REFERENCE_NOW
 from faredesk.triage.classify import (
     PromptVersion,
+    aclassify,
     build_user_content,
     classify,
     fallback_triage,
@@ -215,3 +217,54 @@ def test_classify_uses_reference_now_by_default() -> None:
     classify(MESSAGE, model="claude-haiku-5-5", effort=Effort.LOW, client=fake_client(messages))
 
     assert REFERENCE_NOW.date().isoformat() in messages.calls[0]["system"]
+
+
+class FakeAsyncMessages(FakeMessages):
+    """Async version of FakeMessages."""
+
+    async def aparse(self, **kwargs: Any) -> Any:  # noqa: ANN401
+        return super().parse(**kwargs)
+
+
+def test_aclassify_matches_classify() -> None:
+    response = SimpleNamespace(stop_reason="end_turn", parsed_output=valid_triage(), usage=USAGE)
+    sync_messages = FakeMessages(response=response)
+    async_messages = FakeAsyncMessages(response=response)
+    async_client = cast(
+        anthropic.AsyncAnthropic,
+        SimpleNamespace(messages=SimpleNamespace(parse=async_messages.aparse)),
+    )
+
+    expected = run(sync_messages, PromptVersion.V2)
+    result = asyncio.run(
+        aclassify(
+            MESSAGE,
+            model="claude-haiku-5-5",
+            effort=Effort.LOW,
+            client=async_client,
+            today=date(2026, 12, 18),
+            prompt_version=PromptVersion.V2,
+        )
+    )
+
+    assert result.model_copy(update={"latency_ms": 0}) == expected.model_copy(
+        update={"latency_ms": 0}
+    )
+    assert async_messages.calls == sync_messages.calls
+
+
+def test_aclassify_invalid_answer_returns_fallback() -> None:
+    with pytest.raises(ValueError) as caught:
+        TicketTriage.model_validate_json("{}")
+    async_messages = FakeAsyncMessages(error=caught.value)
+    async_client = cast(
+        anthropic.AsyncAnthropic,
+        SimpleNamespace(messages=SimpleNamespace(parse=async_messages.aparse)),
+    )
+
+    result = asyncio.run(
+        aclassify(MESSAGE, model="claude-haiku-5-5", effort=Effort.LOW, client=async_client)
+    )
+
+    assert result.failure == "parse_error"
+    assert result.triage.needs_human is True

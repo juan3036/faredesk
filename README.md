@@ -13,3 +13,25 @@ uv sync                       # install dependencies
 uv run faredesk db-seed       # load the sample bookings
 uv run faredesk ask "Hello"   # send a prompt to Claude
 ```
+
+## Triage a customer message
+
+`faredesk triage` reads one message from `data/messages.jsonl` by id, classifies it and prints the result as JSON (`request_type`, `needs_human`, ...).
+
+```bash
+uv run faredesk triage --id msg-002 --prompt-version v2
+```
+
+Options:
+
+- `--id`: message id, for example `msg-002` (required).
+- `--model`: model ID (default `claude-haiku-5-5`).
+- `--effort`: effort level (default `low`).
+- `--prompt-version`: system prompt, `v1` (rules only) or `v2` (rules plus few-shot examples). The default is `v1`, but the recommended setting is `v2` ([ADR 0002](docs/adr/0002-modelo-para-clasificar.md)).
+- `--path`: JSON Lines file with the messages (default `data/messages.jsonl`).
+
+To compare every model, effort and prompt version on the labeled set in `evals/triage_set.jsonl`:
+
+```bash
+uv run faredesk triage-eval   # writes evals/results/h1_triage.md and the predictions CSV
+```

@@ -32,6 +32,20 @@ class MessageNotFoundError(LookupError):
     """No message with the requested id exists in the file."""
 
 
+def load_messages(path: Path = MESSAGES_PATH) -> dict[str, CustomerMessage]:
+    """Return every message in a JSON Lines file, keyed by id.
+
+    Raises ValidationError if a line is invalid.
+    """
+    messages: dict[str, CustomerMessage] = {}
+    with path.open(encoding="utf-8") as file:
+        for line in file:
+            if line.strip():
+                message = CustomerMessage.model_validate_json(line)
+                messages[message.id] = message
+    return messages
+
+
 def load_message(message_id: str, path: Path = MESSAGES_PATH) -> CustomerMessage:
     """Return the message with the given id from a JSON Lines file.
 

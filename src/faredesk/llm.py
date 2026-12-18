@@ -62,6 +62,12 @@ def get_client() -> anthropic.Anthropic:
     return anthropic.Anthropic(api_key=settings.anthropic_api_key.get_secret_value())
 
 
+def get_async_client() -> anthropic.AsyncAnthropic:
+    """Build an async client with the API key from the environment or the .env file."""
+    settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
+    return anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key.get_secret_value())
+
+
 def ask(
     prompt: str,
     model: str,

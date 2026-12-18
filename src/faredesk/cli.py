@@ -1,3 +1,5 @@
+import asyncio
+import sys
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Annotated
@@ -6,13 +8,21 @@ import psycopg
 import typer
 
 from faredesk.db import check_database, get_connection
-from faredesk.llm import Effort, LLMError, stop_warning
+from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
 from faredesk.triage.classify import PromptVersion, classify
-from faredesk.triage.messages import MESSAGES_PATH, MessageNotFoundError, load_message
+from faredesk.triage.messages import (
+    MESSAGES_PATH,
+    MessageNotFoundError,
+    load_message,
+    load_messages,
+)
 
 app = typer.Typer()
+
+# evals/ lives at the repository root, outside the package, like prompts/.
+EVALS_DIR = Path(__file__).resolve().parents[2] / "evals"
 
 
 # Without a callback, Typer collapses a single-command app and "faredesk version" would fail.
@@ -114,3 +124,62 @@ def triage(
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
     typer.echo(result.model_dump_json(indent=2))
+
+
+@app.command("triage-eval")
+def triage_eval(
+    eval_set: Annotated[Path, typer.Option(help="JSON Lines file with id and expected_type.")] = (
+        Path("evals/triage_set.jsonl")
+    ),
+    path: Annotated[Path, typer.Option(help="JSON Lines file with the messages.")] = MESSAGES_PATH,
+    results_dir: Annotated[Path, typer.Option(help="Folder for the report and the CSV.")] = Path(
+        "evals/results"
+    ),
+    concurrency: Annotated[
+        int, typer.Option(min=1, max=5, help="Maximum requests in flight at once.")
+    ] = 5,
+) -> None:
+    """Run triage for every model, effort and prompt version and report accuracy, cost and
+    latency."""
+    # The eval code is not part of the installed package; import it from the repository.
+    if str(EVALS_DIR) not in sys.path:
+        sys.path.insert(0, str(EVALS_DIR))
+    import triage_eval as evaluation
+
+    try:
+        pairs = evaluation.pair_cases(evaluation.load_eval_set(eval_set), load_messages(path))
+        client = get_async_client()
+    # ValueError also covers pydantic's ValidationError and EvalSetError.
+    except (OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+
+    combinations = evaluation.build_combinations()
+    total = len(pairs) * len(combinations)
+    done = 0
+
+    def report_progress(prediction: evaluation.Prediction) -> None:
+        nonlocal done
+        done += 1
+        status = "ok" if prediction.correct else prediction.failure or "wrong"
+        combo = prediction.combination
+        typer.echo(
+            f"[{done}/{total}] {combo.model} {combo.effort.value} {combo.prompt_version.value} "
+            f"{prediction.message_id}: {status}"
+        )
+
+    async def run() -> list[evaluation.Prediction]:
+        async with client:
+            return await evaluation.run_eval(
+                client, pairs, combinations, concurrency, on_prediction=report_progress
+            )
+
+    predictions = asyncio.run(run())
+    summaries = evaluation.summarize_all(combinations, predictions)
+    report_path, predictions_path = evaluation.write_results(
+        summaries, predictions, len(pairs), results_dir
+    )
+    typer.echo("")
+    typer.echo(report_path.read_text(encoding="utf-8"))
+    typer.echo(f"Report: {report_path}")
+    typer.echo(f"Predictions: {predictions_path}")

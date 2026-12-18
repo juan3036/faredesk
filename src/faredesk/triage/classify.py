@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Literal
 
 import anthropic
-from anthropic.types import MessageParam, OutputConfigParam, Usage
+from anthropic.types import MessageParam, OutputConfigParam, ParsedMessage, Usage
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from faredesk.llm import Effort, LLMError, get_client, to_llm_error
+from faredesk.llm import Effort, LLMError, get_async_client, get_client, to_llm_error
 from faredesk.pricing import estimate_cost, get_price
 from faredesk.reference import REFERENCE_NOW
 from faredesk.triage.messages import CustomerMessage
@@ -100,6 +100,77 @@ def elapsed_ms(start: float) -> int:
     return round((time.perf_counter() - start) * 1000)
 
 
+class TriageCall(BaseModel):
+    """Everything one triage request needs, shared by the sync and async versions."""
+
+    model_config = ConfigDict(frozen=True)
+
+    message: CustomerMessage
+    model: str
+    effort: Effort
+    prompt_version: PromptVersion
+    system: str
+
+    def messages(self) -> list[MessageParam]:
+        return [{"role": "user", "content": build_user_content(self.message)}]
+
+    def output_config(self) -> OutputConfigParam:
+        return {"effort": self.effort.value}
+
+    def result(
+        self,
+        triage: TicketTriage,
+        usage: Usage | None,
+        latency_ms: int,
+        failure: TriageFailure | None,
+    ) -> TriageResult:
+        return TriageResult(
+            message_id=self.message.id,
+            triage=triage,
+            model=self.model,
+            effort=self.effort,
+            prompt_version=self.prompt_version,
+            input_tokens=usage.input_tokens if usage else None,
+            output_tokens=usage.output_tokens if usage else None,
+            cost_usd=estimate_cost(self.model, usage) if usage else None,
+            latency_ms=latency_ms,
+            failure=failure,
+        )
+
+    def from_parse_error(self, error: ValidationError, latency_ms: int) -> TriageResult:
+        """parse() validates inside the call, so a bad answer (including a truncated one or an
+        empty refusal) raises and the response with its usage is lost."""
+        reason = f"the answer did not match the triage schema ({error.error_count()} errors)."
+        return self.result(fallback_triage(reason), None, latency_ms, "parse_error")
+
+    def from_response(self, response: ParsedMessage[TicketTriage], latency_ms: int) -> TriageResult:
+        if response.stop_reason == "refusal":
+            reason = "the model refused to answer."
+            return self.result(fallback_triage(reason), response.usage, latency_ms, "refusal")
+        if response.parsed_output is None:
+            reason = f"no structured answer (stop reason: {response.stop_reason})."
+            return self.result(fallback_triage(reason), response.usage, latency_ms, "parse_error")
+        return self.result(response.parsed_output, response.usage, latency_ms, None)
+
+
+def prepare_call(
+    message: CustomerMessage,
+    model: str,
+    effort: Effort,
+    today: date,
+    prompt_version: PromptVersion,
+) -> TriageCall:
+    """Build a triage request. Raises ValueError for a model without a price."""
+    get_price(model)  # Fail before paying for a request whose cost cannot be computed.
+    return TriageCall(
+        message=message,
+        model=model,
+        effort=effort,
+        prompt_version=prompt_version,
+        system=load_system_prompt(today, prompt_path(prompt_version)),
+    )
+
+
 def classify(
     message: CustomerMessage,
     model: str,
@@ -117,56 +188,56 @@ def classify(
     needs_human=True instead of raising. Raises ValueError for a model without a price and
     LLMError if the request itself fails.
     """
-    get_price(model)  # Fail before paying for a request whose cost cannot be computed.
-    system = load_system_prompt(today, prompt_path(prompt_version))
-    messages: list[MessageParam] = [{"role": "user", "content": build_user_content(message)}]
-    output_config: OutputConfigParam = {"effort": effort.value}
-
+    call = prepare_call(message, model, effort, today, prompt_version)
     try:
         client = client or get_client()
     except ValidationError as error:
         raise LLMError(f"Invalid settings: {error}") from error
 
-    def result(
-        triage: TicketTriage, usage: Usage | None, latency_ms: int, failure: TriageFailure | None
-    ) -> TriageResult:
-        return TriageResult(
-            message_id=message.id,
-            triage=triage,
-            model=model,
-            effort=effort,
-            prompt_version=prompt_version,
-            input_tokens=usage.input_tokens if usage else None,
-            output_tokens=usage.output_tokens if usage else None,
-            cost_usd=estimate_cost(model, usage) if usage else None,
-            latency_ms=latency_ms,
-            failure=failure,
-        )
-
     start = time.perf_counter()
     try:
         response = client.messages.parse(
-            model=model,
+            model=call.model,
             max_tokens=MAX_TOKENS,
-            system=system,
-            messages=messages,
+            system=call.system,
+            messages=call.messages(),
             output_format=TicketTriage,
-            output_config=output_config,
+            output_config=call.output_config(),
         )
     except ValidationError as error:
-        # parse() validates inside the call, so a bad answer (including a truncated one or an
-        # empty refusal) arrives here and the response with its usage is lost.
-        reason = f"the answer did not match the triage schema ({error.error_count()} errors)."
-        return result(fallback_triage(reason), None, elapsed_ms(start), "parse_error")
+        return call.from_parse_error(error, elapsed_ms(start))
     except anthropic.APIError as error:
         raise to_llm_error(error) from error
-    latency_ms = elapsed_ms(start)
+    return call.from_response(response, elapsed_ms(start))
 
-    if response.stop_reason == "refusal":
-        return result(
-            fallback_triage("the model refused to answer."), response.usage, latency_ms, "refusal"
+
+async def aclassify(
+    message: CustomerMessage,
+    model: str,
+    effort: Effort,
+    client: anthropic.AsyncAnthropic | None = None,
+    today: date = REFERENCE_DATE,
+    prompt_version: PromptVersion = PromptVersion.V1,
+) -> TriageResult:
+    """Async version of classify, with the same arguments, results and errors."""
+    call = prepare_call(message, model, effort, today, prompt_version)
+    try:
+        client = client or get_async_client()
+    except ValidationError as error:
+        raise LLMError(f"Invalid settings: {error}") from error
+
+    start = time.perf_counter()
+    try:
+        response = await client.messages.parse(
+            model=call.model,
+            max_tokens=MAX_TOKENS,
+            system=call.system,
+            messages=call.messages(),
+            output_format=TicketTriage,
+            output_config=call.output_config(),
         )
-    if response.parsed_output is None:
-        reason = f"no structured answer (stop reason: {response.stop_reason})."
-        return result(fallback_triage(reason), response.usage, latency_ms, "parse_error")
-    return result(response.parsed_output, response.usage, latency_ms, None)
+    except ValidationError as error:
+        return call.from_parse_error(error, elapsed_ms(start))
+    except anthropic.APIError as error:
+        raise to_llm_error(error) from error
+    return call.from_response(response, elapsed_ms(start))
