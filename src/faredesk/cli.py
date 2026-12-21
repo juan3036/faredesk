@@ -9,12 +9,14 @@ from typing import Annotated
 import psycopg
 import typer
 
+from faredesk.booking import FareFamily
 from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
 from faredesk.rag.chunking import ChunkStrategy
 from faredesk.rag.ingest import FARE_RULES_DIR, load_documents
+from faredesk.rag.search import DEFAULT_K, format_results, search_rules
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
 from faredesk.triage.classify import PromptVersion, classify
 from faredesk.triage.messages import (
@@ -140,6 +142,33 @@ def ingest(
         typer.echo(f"Database error: {error}", err=True)
         raise typer.Exit(code=1) from error
     typer.echo(f"{len(documents)} documents, total time {time.perf_counter() - started:.1f} s.")
+
+
+@app.command()
+def search(
+    query: Annotated[str, typer.Argument(help="Question to search for in the fare rules.")],
+    family: Annotated[
+        FareFamily | None,
+        typer.Option(help="Fare family; adds the special cases. Omit to search every chunk."),
+    ] = None,
+    k: Annotated[int, typer.Option(min=1, help="Number of chunks to return.")] = DEFAULT_K,
+    strategy: Annotated[
+        ChunkStrategy, typer.Option(help="Chunk strategy to search.")
+    ] = ChunkStrategy.SECTION,
+) -> None:
+    """Find the fare rule chunks closest to a question and print them as a table."""
+    try:
+        chunks = search_rules(query, family.value if family else None, k=k, strategy=strategy.value)
+    except ValueError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    if not chunks:
+        typer.echo(f"No chunks found. Has 'faredesk ingest --strategy {strategy.value}' run?")
+        return
+    typer.echo(format_results(chunks))
 
 
 @app.command()
