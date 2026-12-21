@@ -53,3 +53,11 @@ Structured output, triage is the LLM response. This is the classification of a m
   "failure": null
 } 
 ```
+
+## Task 2.2 
+
+The ingest process result on the following data:
+
+section: 170 chunks created.
+fixed: 60 chunks created.
+7 documents, total time 6.0 s. 

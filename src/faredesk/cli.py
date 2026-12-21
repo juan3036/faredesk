@@ -1,5 +1,7 @@
 import asyncio
 import sys
+import time
+from enum import StrEnum
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +13,8 @@ from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
+from faredesk.rag.chunking import ChunkStrategy
+from faredesk.rag.ingest import FARE_RULES_DIR, load_documents
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
 from faredesk.triage.classify import PromptVersion, classify
 from faredesk.triage.messages import (
@@ -90,6 +94,52 @@ def db_seed(
         typer.echo(f"Database error: {error}", err=True)
         raise typer.Exit(code=1) from error
     typer.echo(f"Seeded {len(bookings)} bookings from {path}.")
+
+
+class IngestStrategy(StrEnum):
+    """Chunk strategies the ingest command can rebuild."""
+
+    SECTION = "section"
+    FIXED = "fixed"
+    ALL = "all"
+
+
+def strategies_for(choice: IngestStrategy) -> list[ChunkStrategy]:
+    """Expand 'all' into every chunk strategy."""
+    if choice is IngestStrategy.ALL:
+        return list(ChunkStrategy)
+    return [ChunkStrategy(choice.value)]
+
+
+@app.command()
+def ingest(
+    strategy: Annotated[
+        IngestStrategy, typer.Option(help="Chunk strategy to rebuild.")
+    ] = IngestStrategy.ALL,
+    path: Annotated[Path, typer.Option(help="Folder with the markdown documents.")] = (
+        FARE_RULES_DIR
+    ),
+) -> None:
+    """Delete the chunks of a strategy, then chunk, embed and store the fare rule documents."""
+    # Imported here: loading fastembed and onnxruntime slows down every other command.
+    from faredesk.rag.embeddings import Embedder
+    from faredesk.rag.ingest import ingest as ingest_chunks
+
+    started = time.perf_counter()
+    try:
+        documents = load_documents(path)
+        embedder = Embedder()
+        with get_connection() as connection:
+            for chunk_strategy in strategies_for(strategy):
+                count = ingest_chunks(connection, embedder, documents, chunk_strategy)
+                typer.echo(f"{chunk_strategy.value}: {count} chunks created.")
+    except (OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(f"{len(documents)} documents, total time {time.perf_counter() - started:.1f} s.")
 
 
 @app.command()

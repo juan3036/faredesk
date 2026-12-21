@@ -15,6 +15,19 @@ uv run faredesk db-seed       # load the sample bookings
 uv run faredesk ask "Hello"   # send a prompt to Claude
 ```
 
+## Index the fare rules
+
+`faredesk ingest` splits the documents in `data/fare_rules/` into chunks, embeds them locally with fastembed (`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2`, 384 dimensions, no API key) and stores them in `fare_rule_chunks`. It deletes the chunks of the chosen strategy first, so it can be run again.
+
+```bash
+uv run faredesk ingest --strategy all   # section, fixed or all (default)
+```
+
+- `section`: one chunk per numbered section.
+- `fixed`: 800-character windows with a 150-character overlap.
+
+The first run downloads the model (about 120 MB) to fastembed's cache.
+
 ## Triage a customer message
 
 `faredesk triage` reads one message from `data/messages.jsonl` by id, classifies it and prints the result as JSON (`request_type`, `needs_human`, ...).
