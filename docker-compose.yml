@@ -9,9 +9,8 @@ services:
       # Host port 5433 because 5432 is taken; bound to localhost only.
       - "127.0.0.1:5433:5432"
     volumes:
+      # The schema is created by "faredesk db-migrate" from db/migrations/.
       - postgres_data:/var/lib/postgresql/data
-      # Runs only on first start, when the data volume is empty.
-      - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       # TCP check: the temporary server used during initialization only listens on the socket.
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]

@@ -14,12 +14,13 @@ class DatabaseStatus(BaseModel):
     has_vector: bool
 
 
-def get_connection() -> psycopg.Connection:
+def get_connection(*, autocommit: bool = False) -> psycopg.Connection:
     """Open a new connection to the database configured in DATABASE_URL."""
     settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
     return psycopg.connect(
         settings.database_url.get_secret_value(),
         connect_timeout=CONNECT_TIMEOUT_SECONDS,
+        autocommit=autocommit,
     )
 
 

@@ -10,6 +10,7 @@ import typer
 from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
 from faredesk.llm import ask as ask_model
+from faredesk.migrations import MigrationError, discover_migrations, migrate
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
 from faredesk.triage.classify import PromptVersion, classify
 from faredesk.triage.messages import (
@@ -48,6 +49,27 @@ def db_check() -> None:
         raise typer.Exit(code=1) from error
     typer.echo(f"Postgres version: {status.server_version}")
     typer.echo(f"vector extension: {'installed' if status.has_vector else 'missing'}")
+
+
+@app.command()
+def db_migrate() -> None:
+    """Apply the SQL files in db/migrations/ that are not recorded in schema_migrations."""
+    try:
+        migrations = discover_migrations()
+        # Autocommit: each migration runs in its own transaction and commits on its own.
+        with get_connection(autocommit=True) as connection:
+            applied = migrate(connection, migrations)
+    except MigrationError as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    for migration in applied:
+        typer.echo(f"Applied {migration.path.name}")
+    typer.echo(
+        f"{len(applied)} migration(s) applied, {len(migrations) - len(applied)} already up to date."
+    )
 
 
 @app.command()
