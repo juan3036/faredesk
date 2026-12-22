@@ -1,0 +1,20 @@
+{"id": "ret-002", "tags": ["easy", "es", "retrieval_hit"], "reason": "Simple change fee question; retrieval ranks the expected section first."}
+{"id": "ret-004", "tags": ["easy", "es", "retrieval_hit"], "reason": "Simple refund amount; retrieval ranks the expected section first."}
+{"id": "ret-001", "tags": ["easy", "en", "retrieval_partial"], "reason": "Easy question whose expected section is only at rank 5."}
+{"id": "ret-031", "tags": ["easy", "en", "retrieval_miss"], "reason": "Easy question that retrieval misses entirely."}
+{"id": "ret-009", "tags": ["medium", "en", "informal", "retrieval_hit"], "reason": "Informal writing with abbreviations."}
+{"id": "ret-014", "tags": ["medium", "es", "multi_document", "retrieval_hit"], "reason": "Identical section in the three fare documents."}
+{"id": "ret-017", "tags": ["medium", "en", "retrieval_hit"], "reason": "Arithmetic over included and paid bags."}
+{"id": "ret-024", "tags": ["medium", "en", "paraphrase", "retrieval_miss"], "reason": "Grace window described without its name."}
+{"id": "ret-040", "tags": ["medium", "en", "retrieval_miss"], "reason": "Flown flight; retrieval misses."}
+{"id": "ret-041", "tags": ["medium", "es", "retrieval_miss"], "reason": "Cancelled booking under individual review; retrieval misses."}
+{"id": "ret-011", "tags": ["hard", "en", "boundary", "retrieval_miss"], "reason": "Exactly 7 days: bracket boundary."}
+{"id": "ret-012", "tags": ["hard", "es", "boundary", "retrieval_miss"], "reason": "Exactly 24 hours on Flex: bracket boundary."}
+{"id": "ret-013", "tags": ["hard", "en", "multi_document", "retrieval_partial"], "reason": "Comparison needs fare_flex and fare_classic."}
+{"id": "ret-016", "tags": ["hard", "en", "reasoning", "retrieval_partial"], "reason": "The included bag counts, so the added one is the second."}
+{"id": "ret-020", "tags": ["hard", "es", "multi_hop", "retrieval_hit"], "reason": "Position price plus overweight surcharge from different documents."}
+{"id": "ret-028", "tags": ["hard", "en", "distractor", "retrieval_miss"], "reason": "Distractor section with the same USD 75."}
+{"id": "ret-035", "tags": ["hard", "en", "distractor", "precedence", "retrieval_miss"], "reason": "Basic forbids changes, but the airline-change rule prevails."}
+{"id": "ret-043", "tags": ["hard", "es", "precedence", "retrieval_miss"], "reason": "Grace window versus airline cancellation."}
+{"id": "ret-047", "tags": ["out_of_scope", "en"], "reason": "No document covers pets: the answer must be found=false."}
+{"id": "ret-048", "tags": ["out_of_scope", "es"], "reason": "No document covers meals: the answer must be found=false."}

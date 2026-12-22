@@ -2,7 +2,7 @@
 
 import logging
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from decimal import Decimal
 from enum import StrEnum
 from html import escape
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import anthropic
 import psycopg
-from anthropic.types import MessageParam, ParsedMessage, Usage
+from anthropic.types import MessageParam, ParsedMessage, TextBlockParam, Usage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from faredesk.booking import FareFamily
@@ -74,10 +74,14 @@ class PolicyAnswer(BaseModel):
     status: AnswerStatus
     rule_answer: RuleAnswer
     invalid_citations: list[CitedSection]
+    # Empty for a full-context answer, which sees every document instead of retrieved chunks.
     chunks: list[RetrievedChunk]
     # None when the answer could not be parsed: the SDK raises before returning the usage.
+    # input_tokens is the uncached input only; cached tokens are counted apart.
     input_tokens: int | None
     output_tokens: int | None
+    cache_creation_input_tokens: int | None = None
+    cache_read_input_tokens: int | None = None
     cost_usd: Decimal | None
     retrieval_ms: int
     latency_ms: int  # model call only
@@ -102,16 +106,18 @@ def format_rule(chunk: RetrievedChunk) -> str:
     return f"<rule {attributes}>\n{chunk.content.strip()}\n</rule>"
 
 
+def format_question(question: str, fare_family: FareFamily | None) -> str:
+    """The question with the fare family, inside <question> tags."""
+    family = fare_family.value if fare_family else "unknown"
+    return f"<question>\nFare family: {family}\n{question.strip()}\n</question>"
+
+
 def build_user_content(
     question: str, fare_family: FareFamily | None, chunks: Sequence[RetrievedChunk]
 ) -> str:
     """The retrieved rules, then the question with the fare family, each in its own tags."""
     rules = "\n".join(format_rule(chunk) for chunk in chunks)
-    family = fare_family.value if fare_family else "unknown"
-    return (
-        f"<rules>\n{rules}\n</rules>\n\n"
-        f"<question>\nFare family: {family}\n{question.strip()}\n</question>"
-    )
+    return f"<rules>\n{rules}\n</rules>\n\n{format_question(question, fare_family)}"
 
 
 def normalize_section(number: str) -> str:
@@ -119,16 +125,30 @@ def normalize_section(number: str) -> str:
     return number.strip().lstrip("§").strip().rstrip(".")
 
 
-def citation_key(doc_id: str, section_number: str) -> tuple[str, str]:
+# (doc_id, normalized section number): how a citation is compared with a section.
+SectionKey = tuple[str, str]
+
+
+def citation_key(doc_id: str, section_number: str) -> SectionKey:
     return doc_id.strip(), normalize_section(section_number)
+
+
+def invalid_citations_among(
+    cited: Sequence[CitedSection], allowed: Collection[SectionKey]
+) -> list[CitedSection]:
+    """The citations whose key is not in allowed (keys built with citation_key)."""
+    return [c for c in cited if citation_key(c.doc_id, c.section_number) not in allowed]
+
+
+def chunk_keys(chunks: Sequence[RetrievedChunk]) -> set[SectionKey]:
+    return {citation_key(chunk.doc_id, chunk.section_number) for chunk in chunks}
 
 
 def find_invalid_citations(
     cited: Sequence[CitedSection], chunks: Sequence[RetrievedChunk]
 ) -> list[CitedSection]:
     """The citations that do not match any retrieved chunk."""
-    retrieved = {citation_key(chunk.doc_id, chunk.section_number) for chunk in chunks}
-    return [c for c in cited if citation_key(c.doc_id, c.section_number) not in retrieved]
+    return invalid_citations_among(cited, chunk_keys(chunks))
 
 
 def decide_status(rule_answer: RuleAnswer, invalid: Sequence[CitedSection]) -> AnswerStatus:
@@ -173,6 +193,14 @@ class PolicyCall(BaseModel):
         content = build_user_content(self.question, self.fare_family, self.chunks)
         return [{"role": "user", "content": content}]
 
+    def allowed_keys(self) -> Collection[SectionKey]:
+        """The sections a citation may point to: here, the retrieved chunks."""
+        return chunk_keys(self.chunks)
+
+    def describe_allowed(self) -> str:
+        """What the model could cite, for the invalid citation warning."""
+        return "retrieved " + ", ".join(f"{c.doc_id} §{c.section_number}" for c in self.chunks)
+
     def result(
         self,
         rule_answer: RuleAnswer,
@@ -192,6 +220,8 @@ class PolicyCall(BaseModel):
             chunks=self.chunks,
             input_tokens=usage.input_tokens if usage else None,
             output_tokens=usage.output_tokens if usage else None,
+            cache_creation_input_tokens=usage.cache_creation_input_tokens if usage else None,
+            cache_read_input_tokens=usage.cache_read_input_tokens if usage else None,
             cost_usd=estimate_cost(self.model, usage) if usage else None,
             retrieval_ms=self.retrieval_ms,
             latency_ms=latency_ms,
@@ -214,16 +244,15 @@ class PolicyCall(BaseModel):
             )
 
         rule_answer = response.parsed_output
-        invalid = find_invalid_citations(rule_answer.cited_sections, self.chunks)
+        invalid = invalid_citations_among(rule_answer.cited_sections, self.allowed_keys())
         status = decide_status(rule_answer, invalid)
         if status is AnswerStatus.INVALID_CITATION:
-            retrieved = [f"{c.doc_id} §{c.section_number}" for c in self.chunks]
             cited = [f"{c.doc_id} §{c.section_number}" for c in invalid] or ["(no citations)"]
             logger.warning(
-                "Invalid citation in policy answer for %r: cited %s; retrieved %s.",
+                "Invalid citation in policy answer for %r: cited %s; %s.",
                 self.question,
                 ", ".join(cited),
-                ", ".join(retrieved),
+                self.describe_allowed(),
             )
         return self.result(rule_answer, status, invalid, usage, latency_ms)
 
@@ -262,12 +291,23 @@ def answer_from_chunks(
         chunks=list(chunks),
         retrieval_ms=retrieval_ms,
     )
+    return run_policy_call(call, client, system if system is not None else load_system_prompt())
+
+
+def run_policy_call(
+    call: PolicyCall, client: anthropic.Anthropic, system: str | Sequence[TextBlockParam]
+) -> PolicyAnswer:
+    """Send one answer request and turn the response into a PolicyAnswer.
+
+    A refusal or an unparseable answer returns a fallback with found=False instead of raising.
+    Raises LLMError if the request itself fails.
+    """
     start = time.perf_counter()
     try:
         response = client.messages.parse(
             model=call.model,
             max_tokens=MAX_TOKENS,
-            system=system if system is not None else load_system_prompt(),
+            system=system,
             messages=call.messages(),
             output_format=RuleAnswer,
             output_config={"effort": call.effort.value},

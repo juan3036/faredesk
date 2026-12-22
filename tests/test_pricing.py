@@ -33,3 +33,15 @@ def test_no_tokens_costs_nothing() -> None:
 def test_unknown_model_is_rejected() -> None:
     with pytest.raises(ValueError, match="No price for model 'unknown'"):
         estimate_cost("unknown", Usage(input_tokens=1, output_tokens=1))
+
+
+def test_cache_tokens_are_priced_apart() -> None:
+    usage = Usage(
+        input_tokens=1_000_000,
+        output_tokens=0,
+        cache_creation_input_tokens=1_000_000,
+        cache_read_input_tokens=1_000_000,
+    )
+
+    # Sonnet 5.5: 2.00 input + 2.50 cache write + 0.10 cache read.
+    assert estimate_cost("claude-sonnet-5-5", usage) == Decimal("4.60")

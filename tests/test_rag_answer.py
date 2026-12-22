@@ -268,3 +268,20 @@ def test_unknown_model_fails_before_retrieval(monkeypatch: pytest.MonkeyPatch) -
 def test_prompt_path_points_to_repository_prompts() -> None:
     assert PROMPT_PATH.parent.name == "prompts"
     assert PROMPT_PATH.parent.parent == Path(__file__).resolve().parents[1]
+
+
+def test_answer_reports_cache_tokens() -> None:
+    usage = Usage(
+        input_tokens=50,
+        output_tokens=300,
+        cache_creation_input_tokens=0,
+        cache_read_input_tokens=9_000,
+    )
+    reply = SimpleNamespace(
+        parsed_output=rule_answer([("fare_classic", "4.2")]), stop_reason="end_turn", usage=usage
+    )
+
+    result = run(FakeMessages(reply))
+
+    assert result.cache_read_input_tokens == 9_000
+    assert result.cache_creation_input_tokens == 0

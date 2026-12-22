@@ -11,12 +11,14 @@ import typer
 
 from faredesk.booking import FareFamily
 from faredesk.db import check_database, get_connection
-from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
+from faredesk.llm import Effort, LLMError, get_async_client, get_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
+from faredesk.pricing import get_price
 from faredesk.rag.answer import DEFAULT_MODEL as POLICY_MODEL_DEFAULT
-from faredesk.rag.answer import answer_policy_question
+from faredesk.rag.answer import PolicyAnswer, answer_policy_question
 from faredesk.rag.chunking import ChunkStrategy
+from faredesk.rag.full_context import answer_full_context
 from faredesk.rag.ingest import FARE_RULES_DIR, load_documents
 from faredesk.rag.search import DEFAULT_K, RetrievedChunk, format_results, search_rules
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
@@ -272,6 +274,103 @@ def retrieval_eval(
     summaries = evaluation.summarize_all(variants, results, labels)
     report_path = evaluation.write_report(
         evaluation.render_markdown(summaries, results, len(cases)), results_dir
+    )
+    typer.echo("")
+    typer.echo(report_path.read_text(encoding="utf-8"))
+    typer.echo(f"Report: {report_path}")
+
+
+@app.command("rag-vs-full")
+def rag_vs_full(
+    eval_set: Annotated[Path, typer.Option(help="JSON Lines file with the retrieval cases.")] = (
+        Path("evals/retrieval_set.jsonl")
+    ),
+    subset: Annotated[
+        Path, typer.Option(help="JSON Lines file with the ids of the cases to run.")
+    ] = Path("evals/rag_vs_full_set.jsonl"),
+    path: Annotated[Path, typer.Option(help="Folder with the markdown documents.")] = (
+        FARE_RULES_DIR
+    ),
+    model: Annotated[str, typer.Option(help="Model ID.")] = POLICY_MODEL_DEFAULT,
+    effort: Annotated[Effort, typer.Option(help="Effort level.")] = Effort.HIGH,
+    results_dir: Annotated[Path, typer.Option(help="Folder for the report.")] = Path(
+        "evals/results"
+    ),
+) -> None:
+    """Answer a fixed subset of questions with RAG and with every document in the prompt, and
+    compare citations, tokens, cache reads, cost and latency."""
+    # The eval code is not part of the installed package; import it from the repository.
+    if str(EVALS_DIR) not in sys.path:
+        sys.path.insert(0, str(EVALS_DIR))
+    import rag_vs_full as evaluation
+    import retrieval_eval
+
+    # Imported here: loading fastembed and onnxruntime slows down every other command.
+    from faredesk.rag.embeddings import Embedder
+
+    try:
+        entries = evaluation.load_subset(subset)
+        cases = evaluation.select_cases(retrieval_eval.load_eval_set(eval_set), entries)
+        documents = load_documents(path)
+        get_price(model)  # Fail before any request if the cost cannot be computed.
+        client = get_client()
+        embedder = Embedder()
+        with get_connection() as connection:
+
+            def rag(case: retrieval_eval.RetrievalCase) -> PolicyAnswer:
+                return answer_policy_question(
+                    case.question,
+                    case.fare_family,
+                    model=model,
+                    effort=effort,
+                    client=client,
+                    embedder=embedder,
+                    connection=connection,
+                )
+
+            def full(case: retrieval_eval.RetrievalCase) -> PolicyAnswer:
+                return answer_full_context(
+                    case.question,
+                    case.fare_family,
+                    model=model,
+                    effort=effort,
+                    client=client,
+                    documents=documents,
+                )
+
+            total = len(cases) * 2
+            done = 0
+
+            def report_progress(outcome: evaluation.Outcome) -> None:
+                nonlocal done
+                done += 1
+                if outcome.answer is None:
+                    status = f"error: {outcome.error}"
+                else:
+                    answer = outcome.answer
+                    status = (
+                        f"{answer.status.value}, cache read {answer.cache_read_input_tokens or 0}"
+                    )
+                typer.echo(f"[{done}/{total}] {outcome.variant.value} {outcome.case.id}: {status}")
+
+            outcomes = evaluation.run_eval(
+                cases,
+                {evaluation.Variant.RAG: rag, evaluation.Variant.FULL_CONTEXT: full},
+                on_outcome=report_progress,
+            )
+    # ValueError also covers pydantic's ValidationError for a bad line or missing settings.
+    except (OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+    variants = list(evaluation.Variant)
+    summaries = evaluation.summarize_all(variants, outcomes)
+    report_path = evaluation.write_report(
+        evaluation.render_markdown(summaries, cases, entries, outcomes, model, effort.value),
+        results_dir,
     )
     typer.echo("")
     typer.echo(report_path.read_text(encoding="utf-8"))
