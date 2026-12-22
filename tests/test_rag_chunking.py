@@ -6,7 +6,9 @@ from faredesk.rag.chunking import (
     FareRuleDocument,
     chunk_by_section,
     chunk_fixed,
+    example_sections,
     fare_family_for,
+    is_within,
     parse_document,
     split_sections,
 )
@@ -157,3 +159,60 @@ def test_embedding_input_is_prefix_newline_content() -> None:
 
 def test_vector_literal_uses_pgvector_text_format() -> None:
     assert vector_literal([0.5, -1.0, 0.25]) == "[0.5,-1.0,0.25]"
+
+
+EXAMPLES = """\
+# Conditions of Carriage: Basic Fare
+
+## 3 Baggage
+
+## 3.4 Worked Example
+
+One bag costs USD 55.
+
+## 8 Worked Examples
+
+Illustrative only.
+
+## 8.1 Refund Requested 3 Days Before Departure
+
+Taxes and fees only.
+
+## 80 Unrelated
+
+Not an example.
+"""
+
+
+def test_is_within_matches_the_section_and_its_sub_sections() -> None:
+    assert is_within("8", "8")
+    assert is_within("8.1", "8")
+    assert not is_within("80", "8")
+    assert not is_within("3", "3.4")
+
+
+def test_example_sections_follow_the_heading_down_to_sub_sections() -> None:
+    sections = split_sections(parse_document("fare_basic", EXAMPLES).text)
+
+    assert example_sections(sections) == {"3.4", "8", "8.1"}
+
+
+def test_chunk_prefix_marks_examples_only() -> None:
+    chunks = chunk_by_section(parse_document("fare_basic", EXAMPLES))
+    prefixes = {chunk.section_number: chunk.context_prefix for chunk in chunks}
+
+    assert prefixes["8.1"] == (
+        "Conditions of Carriage: Basic Fare > Worked example (illustrative, not a rule) > "
+        "8.1 Refund Requested 3 Days Before Departure"
+    )
+    assert "Worked example (illustrative" in prefixes["3.4"]
+    assert prefixes["80"] == "Conditions of Carriage: Basic Fare > 80 Unrelated"
+
+
+def test_chunk_fixed_marks_windows_that_start_in_an_example() -> None:
+    chunks = chunk_fixed(parse_document("fare_basic", EXAMPLES), size=40, overlap=0)
+
+    marked = [c.section_number for c in chunks if "illustrative" in c.context_prefix]
+
+    assert marked
+    assert set(marked) <= {"3.4", "8", "8.1"}

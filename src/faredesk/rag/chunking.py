@@ -19,6 +19,13 @@ SECTION_PATTERN = re.compile(r"^#{2,6}\s+(\d+(?:\.\d+)*)\.?\s+(.+?)\s*$", re.MUL
 FARE_DOC_PREFIX = "fare_"
 SPECIAL_DOC_PREFIX = "special_"
 
+# A section is a worked example when its heading, or the heading of a section it belongs to,
+# starts with this text: "8 Worked Examples" covers 8.1, 8.2...; "3.4 Worked Example" itself.
+EXAMPLE_HEADING_PREFIX = "worked example"
+# Added to the context prefix of example chunks, so neither the embedding nor a reader mistakes
+# an illustration with fixed amounts for the rule itself.
+EXAMPLE_MARKER = "Worked example (illustrative, not a rule)"
+
 DEFAULT_CHUNK_SIZE = 800
 DEFAULT_CHUNK_OVERLAP = 150
 
@@ -111,13 +118,30 @@ def split_sections(text: str) -> list[Section]:
     return sections
 
 
-def build_context_prefix(title: str, section: Section) -> str:
-    """For example 'Conditions of Carriage: Basic Fare > 4.2 Amount of the Refund'."""
-    return f"{title} > {section.number} {section.heading}"
+def is_within(number: str, ancestor: str) -> bool:
+    """True when section `number` is `ancestor` or one of its sub-sections: 8.2 is within 8."""
+    return number == ancestor or number.startswith(ancestor + ".")
+
+
+def example_sections(sections: list[Section]) -> set[str]:
+    """Numbers of the sections that are worked examples, sub-sections included."""
+    roots = [s.number for s in sections if s.heading.lower().startswith(EXAMPLE_HEADING_PREFIX)]
+    return {s.number for s in sections if any(is_within(s.number, root) for root in roots)}
+
+
+def build_context_prefix(title: str, section: Section, example: bool = False) -> str:
+    """For example 'Conditions of Carriage: Basic Fare > 4.2 Amount of the Refund'; an
+    example gets EXAMPLE_MARKER before the section."""
+    marker = f"{EXAMPLE_MARKER} > " if example else ""
+    return f"{title} > {marker}{section.number} {section.heading}"
 
 
 def _make_chunk(
-    doc: FareRuleDocument, section: Section, content: str, strategy: ChunkStrategy
+    doc: FareRuleDocument,
+    section: Section,
+    content: str,
+    strategy: ChunkStrategy,
+    examples: set[str],
 ) -> Chunk:
     return Chunk(
         doc_id=doc.doc_id,
@@ -125,7 +149,7 @@ def _make_chunk(
         section_number=section.number,
         heading=section.heading,
         content=content,
-        context_prefix=build_context_prefix(doc.title, section),
+        context_prefix=build_context_prefix(doc.title, section, section.number in examples),
         chunk_strategy=strategy,
     )
 
@@ -143,9 +167,11 @@ def chunk_by_section(doc: FareRuleDocument) -> list[Chunk]:
     Sections with no text of their own (a heading followed directly by a sub-heading) are
     skipped, because they would only add noise to the search.
     """
+    sections = _require_sections(doc)
+    examples = example_sections(sections)
     return [
-        _make_chunk(doc, section, section.body, ChunkStrategy.SECTION)
-        for section in _require_sections(doc)
+        _make_chunk(doc, section, section.body, ChunkStrategy.SECTION, examples)
+        for section in sections
         if section.body
     ]
 
@@ -175,13 +201,16 @@ def chunk_fixed(
         raise ValueError("overlap must be at least 0 and smaller than size.")
 
     sections = _require_sections(doc)
+    examples = example_sections(sections)
     step = size - overlap
     chunks: list[Chunk] = []
     for start in range(0, len(doc.text), step):
         content = doc.text[start : start + size].strip()
         if content:
             chunks.append(
-                _make_chunk(doc, section_at(sections, start), content, ChunkStrategy.FIXED)
+                _make_chunk(
+                    doc, section_at(sections, start), content, ChunkStrategy.FIXED, examples
+                )
             )
         # The window already reached the end; another one would only repeat the overlap.
         if start + size >= len(doc.text):

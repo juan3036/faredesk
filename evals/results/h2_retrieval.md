@@ -4,10 +4,10 @@ search_rules with k=5.
 
 | Variant | Recall@1 | Recall@5 | MRR | Reachable | Strict recall@1 | Strict recall@5 | Strict MRR |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| section, no filter | 33% | 59% | 0.417 | 46/46 | 15% | 48% | 0.263 |
-| section, family filter **(best)** | 35% | 65% | 0.458 | 46/46 | 15% | 52% | 0.279 |
-| fixed, no filter | 17% | 41% | 0.268 | 32/46 | 11% | 24% | 0.168 |
-| fixed, family filter | 17% | 46% | 0.283 | 32/46 | 11% | 28% | 0.180 |
+| section, no filter | 33% | 59% | 0.422 | 46/46 | 20% | 50% | 0.301 |
+| section, family filter **(best)** | 35% | 65% | 0.459 | 46/46 | 22% | 54% | 0.328 |
+| fixed, no filter | 17% | 41% | 0.269 | 32/46 | 11% | 24% | 0.168 |
+| fixed, family filter | 17% | 46% | 0.284 | 32/46 | 11% | 28% | 0.180 |
 
 Notes:
 
@@ -22,6 +22,16 @@ Notes:
 
 No relevant section ranked first; the first 3 results it returned.
 
+### ret-001 (en, easy): found at rank 5
+
+> I'm on the cheapest ticket. Can I move my trip to next Thursday?
+
+Expected `fare_basic §3.1`; also relevant: `fare_basic §8.2`; family: Basic.
+
+1. `fare_basic §6.2` (0.504) In either event the passenger may choose between a refund of the full ticket pri...
+2. `special_after_departure §3.1` (0.502) In the event of a no-show on the Basic or the Classic fare, no change and no ref...
+3. `special_grace_window §3.2` (0.500) The passenger may change the flight without a change fee, paying only the fare d...
+
 ### ret-003 (en, easy): found at rank 2
 
 > Is there a penalty for rebooking a Flex ticket onto a different route?
@@ -30,7 +40,7 @@ Expected `fare_flex §3.2`; also relevant: `fare_flex §3.1`; family: Flex.
 
 1. `fare_flex §6.2` (0.641) In either event the passenger may choose between a refund of the full ticket pri...
 2. `fare_flex §3.1` **[also relevant]** (0.612) The Flex fare permits voluntary changes of date, time or route, provided that th...
-3. `fare_flex §8.1` (0.602) The passenger receives the full ticket price: USD 300.00.
+3. `fare_flex §8.1` (0.594) The passenger receives the full ticket price: USD 300.00.
 
 ### ret-006 (en, easy): found at rank 2
 
@@ -39,28 +49,18 @@ Expected `fare_flex §3.2`; also relevant: `fare_flex §3.1`; family: Flex.
 Expected `fare_basic §4.1`; also relevant: `fare_basic §4.2`, `fare_basic §8.1`; family: Basic.
 
 1. `special_after_departure §2.2` (0.614) A flight already flown is not refundable, in whole or in part. The amount refund...
-2. `fare_basic §8.1` **[also relevant]** (0.604) The passenger receives the taxes and fees only: USD 40.00.
+2. `fare_basic §8.1` **[also relevant]** (0.608) The passenger receives the taxes and fees only: USD 40.00.
 3. `special_airline_changes §3.1` (0.602) A passenger who chooses a refund is entitled to the full ticket price, including...
 
-### ret-008 (es, medium): found at rank 3
+### ret-008 (es, medium): found at rank 2
 
 > Quiero hacer un change de ruta con mi ticket Flex, ¿hay algún fee?
 
 Expected `fare_flex §3.2`; also relevant: `fare_flex §3.1`; family: Flex.
 
-1. `fare_flex §8.1` (0.656) The passenger receives the full ticket price: USD 300.00.
-2. `fare_flex §6.2` (0.641) In either event the passenger may choose between a refund of the full ticket pri...
-3. `fare_flex §3.2` **[expected]** (0.637) No change fee applies. The passenger pays only the fare difference, if any.
-
-### ret-009 (en, medium): found at rank 2
-
-> can i get my money back pls basic fare 2 days b4 flight
-
-Expected `fare_basic §4.2`; also relevant: `fare_basic §4.1`; family: Basic.
-
-1. `fare_basic §8.1` (0.622) The passenger receives the taxes and fees only: USD 40.00.
-2. `fare_basic §4.2` **[expected]** (0.601) The amount refunded does not vary with the time remaining to departure: \| Time o...
-3. `special_after_departure §2.2` (0.599) A flight already flown is not refundable, in whole or in part. The amount refund...
+1. `fare_flex §6.2` (0.641) In either event the passenger may choose between a refund of the full ticket pri...
+2. `fare_flex §3.2` **[expected]** (0.637) No change fee applies. The passenger pays only the fare difference, if any.
+3. `fare_flex §8.1` (0.614) The passenger receives the full ticket price: USD 300.00.
 
 ### ret-010 (en, medium): not in the top 5
 
@@ -78,9 +78,9 @@ Expected `fare_flex §4.2`; also relevant: `fare_flex §8.2`; family: Flex.
 
 Expected `fare_classic §4.2`; also relevant: none; family: Classic.
 
-1. `fare_classic §8.1` (0.555) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
-2. `fare_classic §8.2` (0.532) The passenger receives the taxes and fees only: USD 40.00.
-3. `fare_classic §1.1` (0.516) These Conditions govern every ticket issued by Andes Air under the Classic fare....
+1. `fare_classic §8.1` (0.520) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+2. `fare_classic §1.1` (0.516) These Conditions govern every ticket issued by Andes Air under the Classic fare....
+3. `fare_classic §7.3` (0.515) A booking already cancelled by the passenger cannot be changed. A refund request...
 
 ### ret-012 (es, hard): not in the top 5
 
@@ -88,9 +88,19 @@ Expected `fare_classic §4.2`; also relevant: none; family: Classic.
 
 Expected `fare_flex §4.2`; also relevant: none; family: Flex.
 
-1. `fare_flex §8.1` (0.614) The passenger receives the full ticket price: USD 300.00.
+1. `fare_flex §8.1` (0.623) The passenger receives the full ticket price: USD 300.00.
 2. `fare_flex §4.3` (0.599) Voluntary refunds are returned to the original payment method.
-3. `fare_flex §8.2` (0.592) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+3. `fare_flex §8.2` (0.596) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+
+### ret-013 (en, hard): found at rank 2
+
+> How much more do I get back cancelling three days out on Flex compared with Classic?
+
+Expected `fare_flex §4.2`; also relevant: `fare_classic §4.2`, `fare_flex §8.1`, `fare_classic §8.2`; family: none.
+
+1. `fare_flex §5.3` (0.519) Once 24 hours have passed since the purchase, this Section ceases to apply, no m...
+2. `fare_flex §4.2` **[expected]** (0.509) \| Time of the request \| Amount refunded \| \|---\|---\| \| 7 days or more before depa...
+3. `fare_flex §8.1` **[also relevant]** (0.500) The passenger receives the full ticket price: USD 300.00.
 
 ### ret-015 (es, medium): found at rank 5
 
@@ -102,25 +112,15 @@ Expected `fare_basic §2.3`; also relevant: `special_baggage §3.3`, `special_ba
 2. `fare_basic §2.4` (0.623) A bag weighing over 23 kg and up to 32 kg is accepted for an additional charge o...
 3. `special_baggage §4.2` (0.583) A bag weighing over 32 kg is not accepted. As the request is denied, no amount i...
 
-### ret-016 (en, hard): found at rank 3
+### ret-016 (en, hard): found at rank 2
 
 > I already have the suitcase that comes with my Classic ticket. What will one more suitcase in the hold cost me?
 
 Expected `fare_classic §2.3`; also relevant: `fare_classic §8.4`, `special_baggage §3.3`, `special_baggage §3.4`; family: Classic.
 
 1. `fare_classic §2.1` (0.590) The Classic fare includes one (1) carry-on bag and one (1) personal item.
-2. `fare_classic §8.3` (0.583) The passenger pays the change fee (USD 75.00) plus the fare difference (USD 50.0...
-3. `fare_classic §2.3` **[expected]** (0.581) Additional checked bags of up to 23 kg may be added before departure, provided t...
-
-### ret-017 (en, medium): found at rank 2
-
-> Flex passenger here, travelling with three suitcases for the hold. Do I owe anything?
-
-Expected `fare_flex §2.3`; also relevant: `special_baggage §3.3`, `fare_flex §2.2`; family: Flex.
-
-1. `fare_flex §8.1` (0.634) The passenger receives the full ticket price: USD 300.00.
-2. `fare_flex §2.3` **[expected]** (0.632) Additional checked bags of up to 23 kg may be added before departure, provided t...
-3. `fare_flex §2.2` **[also relevant]** (0.632) The Flex fare includes two (2) checked bags of up to 23 kg each.
+2. `fare_classic §2.3` **[expected]** (0.581) Additional checked bags of up to 23 kg may be added before departure, provided t...
+3. `fare_classic §2.2` (0.570) The Classic fare includes one (1) checked bag of up to 23 kg.
 
 ### ret-021 (es, medium): not in the top 5
 
@@ -130,7 +130,7 @@ Expected `special_baggage §2`; also relevant: `fare_basic §2.1`, `fare_classic
 
 1. `fare_basic §7.1` (0.522) Once the flight has been flown, no change and no refund is available.
 2. `special_baggage §5.1` (0.522) No bag may be added to a flight that has already departed.
-3. `fare_flex §7.1` (0.504) Once the flight has been flown, no change and no refund is available.
+3. `fare_flex §8.2` (0.515) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
 
 ### ret-024 (en, medium): not in the top 5
 
@@ -138,9 +138,9 @@ Expected `special_baggage §2`; also relevant: `fare_basic §2.1`, `fare_classic
 
 Expected `special_grace_window §3.1`; also relevant: `special_grace_window §2.4`, `fare_basic §5.2`, `fare_classic §5.2`, `fare_flex §5.2`; family: none.
 
-1. `fare_classic §8.1` (0.622) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
-2. `fare_classic §8.2` (0.614) The passenger receives the taxes and fees only: USD 40.00.
-3. `fare_flex §8.1` (0.608) The passenger receives the full ticket price: USD 300.00.
+1. `fare_flex §8.1` (0.604) The passenger receives the full ticket price: USD 300.00.
+2. `fare_classic §8.1` (0.603) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+3. `fare_classic §8.2` (0.601) The passenger receives the taxes and fees only: USD 40.00.
 
 ### ret-025 (es, hard): not in the top 5
 
@@ -150,7 +150,7 @@ Expected `special_grace_window §2.2`; also relevant: `special_grace_window §2.
 
 1. `special_after_departure §6.1` (0.499) Where Andes Air has cancelled the flight or made a significant schedule change, ...
 2. `fare_classic §6.1` (0.480) This Section applies where: - Andes Air cancels the flight; or - Andes Air makes...
-3. `fare_classic §8.2` (0.462) The passenger receives the taxes and fees only: USD 40.00.
+3. `fare_classic §8.2` (0.471) The passenger receives the taxes and fees only: USD 40.00.
 
 ### ret-026 (en, medium): found at rank 3
 
@@ -178,9 +178,9 @@ Expected `fare_basic §5.2`; also relevant: `special_grace_window §3.2`, `fare_
 
 Expected `fare_classic §5.2`; also relevant: `special_grace_window §3.2`; family: Classic.
 
-1. `fare_classic §8.1` (0.604) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
-2. `fare_classic §8.2` (0.588) The passenger receives the taxes and fees only: USD 40.00.
-3. `fare_classic §8.3` (0.559) The passenger pays the change fee (USD 75.00) plus the fare difference (USD 50.0...
+1. `fare_classic §8.1` (0.566) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+2. `fare_classic §8.2` (0.554) The passenger receives the taxes and fees only: USD 40.00.
+3. `fare_classic §6.2` (0.538) In either event the passenger may choose between a refund of the full ticket pri...
 
 ### ret-031 (en, easy): not in the top 5
 
@@ -238,7 +238,7 @@ Expected `special_airline_changes §3.2`; also relevant: `fare_basic §6.2`; fam
 
 Expected `special_after_departure §3.1`; also relevant: `fare_basic §7.2`; family: Basic.
 
-1. `fare_basic §8.1` (0.589) The passenger receives the taxes and fees only: USD 40.00.
+1. `fare_basic §8.1` (0.603) The passenger receives the taxes and fees only: USD 40.00.
 2. `fare_basic §7.1` (0.546) Once the flight has been flown, no change and no refund is available.
 3. `special_after_departure §2.2` (0.543) A flight already flown is not refundable, in whole or in part. The amount refund...
 
@@ -268,9 +268,9 @@ Expected `special_after_departure §3.3`; also relevant: `fare_flex §7.2`; fami
 
 Expected `special_after_departure §2.2`; also relevant: `fare_basic §7.1`, `fare_classic §7.1`, `fare_flex §7.1`; family: none.
 
-1. `fare_classic §8.1` (0.723) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
-2. `fare_basic §8.1` (0.711) The passenger receives the taxes and fees only: USD 40.00.
-3. `fare_classic §8.2` (0.709) The passenger receives the taxes and fees only: USD 40.00.
+1. `fare_classic §8.1` (0.690) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+2. `fare_classic §8.2` (0.672) The passenger receives the taxes and fees only: USD 40.00.
+3. `fare_basic §8.1` (0.666) The passenger receives the taxes and fees only: USD 40.00.
 
 ### ret-041 (es, medium): not in the top 5
 
@@ -278,9 +278,9 @@ Expected `special_after_departure §2.2`; also relevant: `fare_basic §7.1`, `fa
 
 Expected `special_after_departure §4.2`; also relevant: `fare_basic §7.3`, `fare_classic §7.3`, `fare_flex §7.3`; family: none.
 
-1. `fare_classic §8.1` (0.557) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
-2. `fare_basic §8.1` (0.532) The passenger receives the taxes and fees only: USD 40.00.
-3. `fare_classic §8.2` (0.531) The passenger receives the taxes and fees only: USD 40.00.
+1. `fare_classic §8.1` (0.526) The passenger receives the taxes and fees (USD 40.00) plus 50% of the base fare ...
+2. `fare_classic §4.3` (0.523) Voluntary refunds are returned to the original payment method.
+3. `fare_basic §4.3` (0.520) Voluntary refunds are returned to the original payment method.
 
 ### ret-042 (en, hard): found at rank 5
 
