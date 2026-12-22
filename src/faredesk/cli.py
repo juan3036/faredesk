@@ -16,7 +16,7 @@ from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
 from faredesk.rag.chunking import ChunkStrategy
 from faredesk.rag.ingest import FARE_RULES_DIR, load_documents
-from faredesk.rag.search import DEFAULT_K, format_results, search_rules
+from faredesk.rag.search import DEFAULT_K, RetrievedChunk, format_results, search_rules
 from faredesk.seed import SeedError, load_bookings, upsert_bookings
 from faredesk.triage.classify import PromptVersion, classify
 from faredesk.triage.messages import (
@@ -169,6 +169,68 @@ def search(
         typer.echo(f"No chunks found. Has 'faredesk ingest --strategy {strategy.value}' run?")
         return
     typer.echo(format_results(chunks))
+
+
+@app.command("retrieval-eval")
+def retrieval_eval(
+    eval_set: Annotated[Path, typer.Option(help="JSON Lines file with the retrieval cases.")] = (
+        Path("evals/retrieval_set.jsonl")
+    ),
+    path: Annotated[Path, typer.Option(help="Folder with the markdown documents.")] = (
+        FARE_RULES_DIR
+    ),
+    results_dir: Annotated[Path, typer.Option(help="Folder for the report.")] = Path(
+        "evals/results"
+    ),
+) -> None:
+    """Measure recall@1, recall@5 and MRR of search for section/fixed chunks, with and without
+    the fare family filter."""
+    # The eval code is not part of the installed package; import it from the repository.
+    if str(EVALS_DIR) not in sys.path:
+        sys.path.insert(0, str(EVALS_DIR))
+    import retrieval_eval as evaluation
+
+    # Imported here: loading fastembed and onnxruntime slows down every other command.
+    from faredesk.rag.embeddings import Embedder
+
+    variants = evaluation.build_variants()
+    try:
+        cases = evaluation.load_eval_set(eval_set)
+        labels = evaluation.section_labels(load_documents(path))
+        embedder = Embedder()
+        with get_connection() as connection:
+
+            def search_fn(
+                query: str, family: str | None, k: int, strategy: str
+            ) -> list[RetrievedChunk]:
+                return search_rules(
+                    query, family, k, strategy, embedder=embedder, connection=connection
+                )
+
+            def report_progress(result: evaluation.CaseResult) -> None:
+                status = (
+                    "out of scope"
+                    if result.case.expected_key is None
+                    else (f"rank {result.rank}" if result.rank else "miss")
+                )
+                typer.echo(f"{result.variant.label} {result.case.id}: {status}")
+
+            results = evaluation.run_eval(cases, variants, search_fn, on_result=report_progress)
+    # ValueError also covers pydantic's ValidationError for an invalid line in the eval set.
+    except (OSError, ValueError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+    summaries = evaluation.summarize_all(variants, results, labels)
+    report_path = evaluation.write_report(
+        evaluation.render_markdown(summaries, results, len(cases)), results_dir
+    )
+    typer.echo("")
+    typer.echo(report_path.read_text(encoding="utf-8"))
+    typer.echo(f"Report: {report_path}")
 
 
 @app.command()
