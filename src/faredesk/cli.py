@@ -14,6 +14,8 @@ from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
+from faredesk.rag.answer import DEFAULT_MODEL as POLICY_MODEL_DEFAULT
+from faredesk.rag.answer import answer_policy_question
 from faredesk.rag.chunking import ChunkStrategy
 from faredesk.rag.ingest import FARE_RULES_DIR, load_documents
 from faredesk.rag.search import DEFAULT_K, RetrievedChunk, format_results, search_rules
@@ -169,6 +171,49 @@ def search(
         typer.echo(f"No chunks found. Has 'faredesk ingest --strategy {strategy.value}' run?")
         return
     typer.echo(format_results(chunks))
+
+
+@app.command("policy-ask")
+def policy_ask(
+    question: Annotated[str, typer.Argument(help="Question about the fare rules.")],
+    family: Annotated[
+        FareFamily | None,
+        typer.Option(help="Passenger's fare family; adds the special cases. Omit if unknown."),
+    ] = None,
+    model: Annotated[str, typer.Option(help="Model ID.")] = POLICY_MODEL_DEFAULT,
+    effort: Annotated[Effort, typer.Option(help="Effort level.")] = Effort.HIGH,
+    as_json: Annotated[
+        bool, typer.Option("--json", help="Print the full result, chunks included, as JSON.")
+    ] = False,
+) -> None:
+    """Answer a question from the fare rules, citing the sections it relies on."""
+    try:
+        result = answer_policy_question(question, family, model=model, effort=effort)
+    except (ValueError, LLMError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+    if as_json:
+        typer.echo(result.model_dump_json(indent=2))
+        return
+    typer.echo(result.rule_answer.answer)
+    typer.echo("")
+    cited = ", ".join(f"{c.doc_id} §{c.section_number}" for c in result.rule_answer.cited_sections)
+    typer.echo(f"Cited: {cited or 'none'}")
+    retrieved = ", ".join(f"{c.doc_id} §{c.section_number}" for c in result.chunks)
+    typer.echo(f"Retrieved: {retrieved}")
+    typer.echo(f"Status: {result.status.value} | found: {result.rule_answer.found}")
+    if result.invalid_citations:
+        invalid = ", ".join(f"{c.doc_id} §{c.section_number}" for c in result.invalid_citations)
+        typer.echo(f"Warning: cited sections that were not retrieved: {invalid}", err=True)
+    cost = f"${result.cost_usd:.6f}" if result.cost_usd is not None else "unknown"
+    typer.echo(
+        f"Input tokens: {result.input_tokens} | Output tokens: {result.output_tokens} | "
+        f"Cost: {cost} | Retrieval: {result.retrieval_ms} ms | Model: {result.latency_ms} ms"
+    )
 
 
 @app.command("retrieval-eval")

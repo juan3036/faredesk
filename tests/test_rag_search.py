@@ -59,7 +59,12 @@ class FakeConnection:
 
 def make_chunk(score: float = 0.8, content: str = "Refunds are allowed.") -> RetrievedChunk:
     return RetrievedChunk(
-        doc_id="fare_classic", section_number="4.2", heading="Refund", content=content, score=score
+        doc_id="fare_classic",
+        section_number="4.2",
+        heading="Refund",
+        content=content,
+        context_prefix="Conditions of Carriage: Classic Fare > 4.2 Refund",
+        score=score,
     )
 
 

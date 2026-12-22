@@ -53,7 +53,12 @@ def case(
 
 def chunk(doc_id: str, section: str, score: float = 0.5) -> RetrievedChunk:
     return RetrievedChunk(
-        doc_id=doc_id, section_number=section, heading="h", content="Some | text", score=score
+        doc_id=doc_id,
+        section_number=section,
+        heading="h",
+        content="Some | text",
+        context_prefix=f"Title > {section} h",
+        score=score,
     )
 
 

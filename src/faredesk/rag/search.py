@@ -18,7 +18,7 @@ PREVIEW_LENGTH = 100
 # score = 1 - cosine distance: 1 means same direction, 0 means unrelated.
 # A NULL family means "no filter"; otherwise the family's chunks plus the special cases ('all').
 SEARCH_CHUNKS = """
-    SELECT doc_id, section_number, heading, content,
+    SELECT doc_id, section_number, heading, content, context_prefix,
            1 - (embedding <=> %(embedding)s::vector) AS score
     FROM fare_rule_chunks
     WHERE chunk_strategy = %(strategy)s
@@ -37,6 +37,8 @@ class RetrievedChunk(BaseModel):
     section_number: str
     heading: str
     content: str
+    # 'document title > section'; worked examples carry the example marker.
+    context_prefix: str
     score: float
 
 
