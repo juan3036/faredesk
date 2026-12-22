@@ -293,6 +293,13 @@ def rag_vs_full(
     ),
     model: Annotated[str, typer.Option(help="Model ID.")] = POLICY_MODEL_DEFAULT,
     effort: Annotated[Effort, typer.Option(help="Effort level.")] = Effort.HIGH,
+    variant: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Run only this variant (rag or full_context); repeat for both, the default. "
+            "A single variant writes its own report instead of overwriting the comparison."
+        ),
+    ] = None,
     results_dir: Annotated[Path, typer.Option(help="Folder for the report.")] = Path(
         "evals/results"
     ),
@@ -309,6 +316,9 @@ def rag_vs_full(
     from faredesk.rag.embeddings import Embedder
 
     try:
+        # Variant is defined in the eval module, so typer gets plain strings and they are
+        # checked here; ValueError for an unknown one ends below like any bad input.
+        variants = [evaluation.Variant(v) for v in variant] if variant else list(evaluation.Variant)
         entries = evaluation.load_subset(subset)
         cases = evaluation.select_cases(retrieval_eval.load_eval_set(eval_set), entries)
         documents = load_documents(path)
@@ -338,25 +348,26 @@ def rag_vs_full(
                     documents=documents,
                 )
 
-            total = len(cases) * 2
+            answerers = {evaluation.Variant.RAG: rag, evaluation.Variant.FULL_CONTEXT: full}
+            total = len(cases) * len(variants)
             done = 0
 
             def report_progress(outcome: evaluation.Outcome) -> None:
                 nonlocal done
                 done += 1
-                if outcome.answer is None:
+                answer = outcome.answer
+                if answer is None:
                     status = f"error: {outcome.error}"
                 else:
-                    answer = outcome.answer
+                    cache = answer.cache_read_input_tokens
                     status = (
-                        f"{answer.status.value}, cache read {answer.cache_read_input_tokens or 0}"
+                        f"{evaluation.status_label(answer)}, stop {answer.stop_reason}, "
+                        f"cache read {'n/a' if cache is None else cache}"
                     )
                 typer.echo(f"[{done}/{total}] {outcome.variant.value} {outcome.case.id}: {status}")
 
             outcomes = evaluation.run_eval(
-                cases,
-                {evaluation.Variant.RAG: rag, evaluation.Variant.FULL_CONTEXT: full},
-                on_outcome=report_progress,
+                cases, {v: answerers[v] for v in variants}, on_outcome=report_progress
             )
     # ValueError also covers pydantic's ValidationError for a bad line or missing settings.
     except (OSError, ValueError) as error:
@@ -366,15 +377,18 @@ def rag_vs_full(
         typer.echo(f"Database error: {error}", err=True)
         raise typer.Exit(code=1) from error
 
-    variants = list(evaluation.Variant)
     summaries = evaluation.summarize_all(variants, outcomes)
+    stem = evaluation.output_stem(variants)
     report_path = evaluation.write_report(
         evaluation.render_markdown(summaries, cases, entries, outcomes, model, effort.value),
+        stem,
         results_dir,
     )
+    answers_path = evaluation.write_answers(outcomes, stem, results_dir)
     typer.echo("")
     typer.echo(report_path.read_text(encoding="utf-8"))
     typer.echo(f"Report: {report_path}")
+    typer.echo(f"Answers: {answers_path}")
 
 
 @app.command()

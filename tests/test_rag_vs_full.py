@@ -6,6 +6,7 @@ import pytest
 import rag_vs_full as evaluation
 from faredesk.llm import Effort, LLMError
 from faredesk.rag.answer import AnswerStatus, CitedSection, PolicyAnswer, RuleAnswer
+from faredesk.rag.search import RetrievedChunk
 from rag_vs_full import Outcome, SubsetEntry, Variant
 from retrieval_eval import RelevantSection, RetrievalCase, load_eval_set
 
@@ -43,7 +44,7 @@ def answer(
         model="claude-sonnet-5-5",
         effort=Effort.HIGH,
         status=AnswerStatus.ANSWERED if found else AnswerStatus.NOT_FOUND,
-        rule_answer=RuleAnswer(reasoning="r", answer="a", cited_sections=sections, found=found),
+        rule_answer=RuleAnswer(rules_applied="r", answer="a", cited_sections=sections, found=found),
         invalid_citations=sections[:invalid],
         chunks=[],
         input_tokens=100,
@@ -132,6 +133,8 @@ def test_summarize() -> None:
     s = evaluation.summarize(Variant.FULL_CONTEXT, outcomes)
 
     assert (s.in_scope, s.cites_expected, s.cites_relevant) == (3, 1, 2)
+    assert s.answered_cites_expected == 1
+    assert (s.refusals, s.parse_errors) == (0, 0)
     assert (s.out_of_scope, s.out_of_scope_not_found) == (1, 1)
     assert (s.citations, s.invalid_citations) == (3, 1)
     assert s.errors == 1
@@ -159,8 +162,77 @@ def test_render_markdown_lists_every_case() -> None:
     assert "| z | none |  | not_found ✓ | not_found ✓ |" in text
 
 
+def failed(status: AnswerStatus, stop_reason: str, category: str | None = None) -> PolicyAnswer:
+    """A refused or unparsed answer that still cites the expected section in its fallback."""
+    return answer([("fare_classic", "4.2")], found=False).model_copy(
+        update={
+            "status": status,
+            "stop_reason": stop_reason,
+            "refusal_category": category,
+            "raw_text": '{"rules_applied": "Sec',
+        }
+    )
+
+
+def test_failed_answers_are_counted_and_labelled() -> None:
+    refused = Outcome(
+        case=case("a"),
+        variant=Variant.FULL_CONTEXT,
+        answer=failed(AnswerStatus.REFUSAL, "refusal", "reasoning_extraction"),
+    )
+    truncated = Outcome(
+        case=case("b"),
+        variant=Variant.FULL_CONTEXT,
+        answer=failed(AnswerStatus.PARSE_ERROR, "max_tokens"),
+    )
+
+    s = evaluation.summarize(Variant.FULL_CONTEXT, [refused, truncated])
+
+    assert (s.refusals, s.parse_errors, s.answered_cites_expected) == (1, 1, 0)
+    assert s.total_cost_usd == Decimal("0.02")
+    assert evaluation.outcome_cell(refused) == "refusal (reasoning_extraction) ✓"
+    assert evaluation.outcome_cell(truncated) == "parse_error (max_tokens) ✓"
+
+
+def test_output_stem_keeps_single_variant_runs_apart() -> None:
+    assert evaluation.output_stem(list(Variant)) == "h2_rag_vs_full"
+    assert evaluation.output_stem([Variant.FULL_CONTEXT]) == "h2_rag_vs_full_full_context"
+
+
 def test_write_report(tmp_path: Path) -> None:
-    path = evaluation.write_report("# report\n", tmp_path)
+    path = evaluation.write_report("# report\n", results_dir=tmp_path)
 
     assert path == tmp_path / "h2_rag_vs_full.md"
     assert path.read_text(encoding="utf-8") == "# report\n"
+
+
+def test_write_answers_keeps_raw_text_and_drops_chunk_text(tmp_path: Path) -> None:
+    chunk = RetrievedChunk(
+        doc_id="fare_classic",
+        section_number="4.2",
+        heading="h",
+        content="long text",
+        context_prefix="p",
+        score=0.5,
+    )
+    with_chunks = failed(AnswerStatus.PARSE_ERROR, "max_tokens").model_copy(
+        update={"chunks": [chunk]}
+    )
+    outcomes = [
+        Outcome(case=case("a"), variant=Variant.RAG, answer=with_chunks),
+        Outcome(case=case("b"), variant=Variant.FULL_CONTEXT, answer=None, error="boom"),
+    ]
+
+    path = evaluation.write_answers(outcomes, "stem", tmp_path)
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    assert path.name == "stem_answers.jsonl"
+    assert len(lines) == 2
+    first = evaluation.AnswerRecord.model_validate_json(lines[0])
+    assert first.retrieved == ["fare_classic §4.2"]
+    assert first.expected == "fare_classic §4.2"
+    assert first.answer is not None and first.answer.chunks == []
+    assert first.answer.raw_text == '{"rules_applied": "Sec'
+    assert "long text" not in lines[0]
+    second = evaluation.AnswerRecord.model_validate_json(lines[1])
+    assert (second.error, second.answer) == ("boom", None)

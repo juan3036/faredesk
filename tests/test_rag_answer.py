@@ -6,7 +6,6 @@ from typing import Any, cast
 import anthropic
 import pytest
 from anthropic.types import Usage
-from pydantic import BaseModel, ValidationError
 
 from faredesk.booking import FareFamily
 from faredesk.llm import Effort, LLMError
@@ -19,6 +18,7 @@ from faredesk.rag.answer import (
     RuleAnswer,
     answer_from_chunks,
     answer_policy_question,
+    answer_schema,
     build_user_content,
     decide_status,
     find_invalid_citations,
@@ -48,7 +48,7 @@ CHUNKS = [chunk("fare_classic", "4.2"), chunk("special_grace_window", "5.1")]
 
 def rule_answer(cited: list[tuple[str, str]], found: bool = True) -> RuleAnswer:
     return RuleAnswer(
-        reasoning="Section 4.2 sets the refund amount.",
+        rules_applied="Section 4.2 sets the refund amount.",
         answer="You get 70% back [fare_classic §4.2].",
         cited_sections=[CitedSection(doc_id=d, section_number=s) for d, s in cited],
         found=found,
@@ -61,7 +61,7 @@ class FakeMessages:
         self.error = error
         self.calls: list[dict[str, Any]] = []
 
-    def parse(self, **kwargs: Any) -> Any:  # noqa: ANN401
+    def create(self, **kwargs: Any) -> Any:  # noqa: ANN401
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
@@ -72,8 +72,19 @@ def fake_client(messages: FakeMessages) -> anthropic.Anthropic:
     return cast(anthropic.Anthropic, SimpleNamespace(messages=messages))
 
 
-def response(parsed: RuleAnswer | None, stop_reason: str = "end_turn") -> SimpleNamespace:
-    return SimpleNamespace(parsed_output=parsed, stop_reason=stop_reason, usage=USAGE)
+def response(
+    answer: RuleAnswer | str | None,
+    stop_reason: str = "end_turn",
+    category: str | None = None,
+    usage: Usage = USAGE,
+) -> SimpleNamespace:
+    """A Message-like response whose text is the answer as JSON (or the given raw text)."""
+    text = answer.model_dump_json() if isinstance(answer, RuleAnswer) else (answer or "")
+    content = [SimpleNamespace(type="text", text=text)] if text else []
+    details = SimpleNamespace(category=category) if stop_reason == "refusal" else None
+    return SimpleNamespace(
+        content=content, stop_reason=stop_reason, stop_details=details, usage=usage
+    )
 
 
 def run(messages: FakeMessages) -> Any:  # noqa: ANN401
@@ -156,8 +167,12 @@ def test_answer_with_valid_citations() -> None:
     assert result.latency_ms >= 0
     call = messages.calls[0]
     assert call["model"] == "claude-sonnet-5-5"
-    assert call["output_format"] is RuleAnswer
-    assert call["output_config"] == {"effort": Effort.HIGH.value}
+    assert call["output_config"] == {
+        "effort": Effort.HIGH.value,
+        "format": {"type": "json_schema", "schema": answer_schema()},
+    }
+    assert result.stop_reason == "end_turn"
+    assert result.raw_text is None
     assert call["system"] == "system prompt"
     assert "<rules>" in call["messages"][0]["content"]
 
@@ -182,32 +197,46 @@ def test_not_found_answer() -> None:
     assert result.rule_answer.found is False
 
 
-def test_refusal_returns_fallback_with_usage() -> None:
-    result = run(FakeMessages(response(None, stop_reason="refusal")))
+def test_schema_has_rules_applied_and_no_reasoning_field() -> None:
+    schema = answer_schema()
+
+    assert "rules_applied" in schema["properties"]
+    assert "reasoning" not in schema["properties"]
+    assert schema["additionalProperties"] is False
+
+
+def test_refusal_keeps_usage_category_and_partial_text(caplog: pytest.LogCaptureFixture) -> None:
+    reply = response('{"rules_applied": "Sec', stop_reason="refusal", category="general_harms")
+
+    with caplog.at_level(logging.WARNING, logger=answer_module.__name__):
+        result = run(FakeMessages(reply))
 
     assert result.status is AnswerStatus.REFUSAL
     assert result.rule_answer.found is False
     assert result.output_tokens == 300
+    assert result.refusal_category == "general_harms"
+    assert result.raw_text == '{"rules_applied": "Sec'
+    assert "general_harms" in caplog.text
 
 
-def test_missing_parsed_output_is_a_parse_error() -> None:
-    result = run(FakeMessages(response(None, stop_reason="max_tokens")))
+def test_refusal_without_category_or_text() -> None:
+    result = run(FakeMessages(response(None, stop_reason="refusal")))
+
+    assert result.status is AnswerStatus.REFUSAL
+    assert result.refusal_category is None
+    assert result.raw_text is None
+
+
+def test_truncated_answer_is_a_parse_error_with_usage_and_text() -> None:
+    truncated = rule_answer([("fare_classic", "4.2")]).model_dump_json()[:40]
+
+    result = run(FakeMessages(response(truncated, stop_reason="max_tokens")))
 
     assert result.status is AnswerStatus.PARSE_ERROR
-    assert "max_tokens" in result.rule_answer.reasoning
-
-
-def test_validation_error_is_a_parse_error_without_usage() -> None:
-    class Strict(BaseModel):
-        value: int
-
-    with pytest.raises(ValidationError) as caught:
-        Strict.model_validate({"value": "x"})
-
-    result = run(FakeMessages(error=caught.value))
-
-    assert result.status is AnswerStatus.PARSE_ERROR
-    assert result.cost_usd is None
+    assert result.stop_reason == "max_tokens"
+    assert result.raw_text == truncated
+    assert "max_tokens" in result.rule_answer.answer
+    assert result.cost_usd is not None and result.cost_usd > 0
 
 
 def test_api_error_becomes_llm_error() -> None:
@@ -277,9 +306,7 @@ def test_answer_reports_cache_tokens() -> None:
         cache_creation_input_tokens=0,
         cache_read_input_tokens=9_000,
     )
-    reply = SimpleNamespace(
-        parsed_output=rule_answer([("fare_classic", "4.2")]), stop_reason="end_turn", usage=usage
-    )
+    reply = response(rule_answer([("fare_classic", "4.2")]), usage=usage)
 
     result = run(FakeMessages(reply))
 

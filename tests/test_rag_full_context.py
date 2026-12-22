@@ -37,14 +37,17 @@ class FakeMessages:
         self.parsed = parsed
         self.calls: list[dict[str, Any]] = []
 
-    def parse(self, **kwargs: Any) -> Any:  # noqa: ANN401
+    def create(self, **kwargs: Any) -> Any:  # noqa: ANN401
         self.calls.append(kwargs)
-        return SimpleNamespace(parsed_output=self.parsed, stop_reason="end_turn", usage=USAGE)
+        content = [SimpleNamespace(type="text", text=self.parsed.model_dump_json())]
+        return SimpleNamespace(
+            content=content, stop_reason="end_turn", stop_details=None, usage=USAGE
+        )
 
 
 def rule_answer(cited: list[tuple[str, str]]) -> RuleAnswer:
     return RuleAnswer(
-        reasoning="r",
+        rules_applied="r",
         answer="a",
         cited_sections=[CitedSection(doc_id=d, section_number=s) for d, s in cited],
         found=True,
@@ -104,7 +107,7 @@ def test_answer_with_valid_citations_sends_only_the_question() -> None:
     assert result.fare_family is FareFamily.BASIC
     assert result.cache_read_input_tokens == 5_000
     call = messages.calls[0]
-    assert call["output_format"] is RuleAnswer
+    assert call["output_config"]["format"]["type"] == "json_schema"
     assert call["system"][1]["cache_control"] == {"type": "ephemeral"}
     content = call["messages"][0]["content"]
     assert content.startswith("<question>\nFare family: Basic")

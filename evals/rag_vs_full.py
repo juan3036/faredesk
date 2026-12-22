@@ -7,7 +7,8 @@ tokens, the total cost and the p50 latency. The subset keeps the cost of a run s
 every run cover the same 20 questions.
 
 Questions are run one by one, RAG then full context for each, so the full-context cache entry
-(5-minute TTL) stays warm between its requests.
+(5-minute TTL) stays warm between its requests. Every answer, with its stop reason and the raw
+text of a failed one, is also saved as JSON Lines next to the report.
 """
 
 import statistics
@@ -19,12 +20,18 @@ from pathlib import Path
 from pydantic import BaseModel, ConfigDict
 
 from faredesk.llm import LLMError
-from faredesk.rag.answer import NoChunksError, PolicyAnswer, SectionKey, citation_key
+from faredesk.rag.answer import (
+    AnswerStatus,
+    NoChunksError,
+    PolicyAnswer,
+    SectionKey,
+    citation_key,
+)
 from retrieval_eval import RetrievalCase
 
 SUBSET_PATH = Path("evals/rag_vs_full_set.jsonl")
 RESULTS_DIR = Path("evals/results")
-REPORT_FILENAME = "h2_rag_vs_full.md"
+REPORT_STEM = "h2_rag_vs_full"
 
 
 class Variant(StrEnum):
@@ -71,6 +78,13 @@ class Outcome(BaseModel):
         return expected is not None and citation_key(*expected) in self.cited_keys
 
     @property
+    def answered_cites_expected(self) -> bool:
+        """Answered with found=true and cites the expected section: stricter than cites_expected,
+        which also counts a not_found answer that cites it."""
+        answered = self.answer is not None and self.answer.status is AnswerStatus.ANSWERED
+        return answered and self.cites_expected
+
+    @property
     def cites_relevant(self) -> bool:
         relevant = {citation_key(*key) for key in self.case.relevant_keys}
         return bool(relevant & self.cited_keys)
@@ -99,6 +113,9 @@ class Outcome(BaseModel):
             + (answer.cache_read_input_tokens or 0)
         )
 
+    def has_status(self, status: AnswerStatus) -> bool:
+        return self.answer is not None and self.answer.status is status
+
     @property
     def total_ms(self) -> int | None:
         """Retrieval plus the model call."""
@@ -117,7 +134,10 @@ class VariantSummary(BaseModel):
     errors: int
     in_scope: int
     cites_expected: int
+    answered_cites_expected: int
     cites_relevant: int
+    refusals: int
+    parse_errors: int
     out_of_scope: int
     out_of_scope_not_found: int
     citations: int
@@ -134,6 +154,10 @@ class VariantSummary(BaseModel):
     @property
     def cites_expected_rate(self) -> float:
         return self.cites_expected / self.in_scope if self.in_scope else 0.0
+
+    @property
+    def answered_cites_expected_rate(self) -> float:
+        return self.answered_cites_expected / self.in_scope if self.in_scope else 0.0
 
     @property
     def cites_relevant_rate(self) -> float:
@@ -212,7 +236,10 @@ def summarize(variant: Variant, outcomes: Sequence[Outcome]) -> VariantSummary:
         errors=sum(o.error is not None for o in outcomes),
         in_scope=len(in_scope),
         cites_expected=sum(o.cites_expected for o in in_scope),
+        answered_cites_expected=sum(o.answered_cites_expected for o in in_scope),
         cites_relevant=sum(o.cites_relevant for o in in_scope),
+        refusals=sum(o.has_status(AnswerStatus.REFUSAL) for o in outcomes),
+        parse_errors=sum(o.has_status(AnswerStatus.PARSE_ERROR) for o in outcomes),
         out_of_scope=len(out_of_scope),
         out_of_scope_not_found=sum(o.found is False for o in out_of_scope),
         citations=sum(o.citations for o in outcomes),
@@ -244,6 +271,7 @@ def summary_row(s: VariantSummary) -> str:
     return (
         f"| {s.variant.value} "
         f"| {s.cites_expected_rate:.0%} ({s.cites_expected}/{s.in_scope}) "
+        f"| {s.answered_cites_expected_rate:.0%} ({s.answered_cites_expected}/{s.in_scope}) "
         f"| {s.cites_relevant_rate:.0%} "
         f"| {s.invalid_citation_rate:.0%} ({s.invalid_citations}/{s.citations}) "
         f"| {s.out_of_scope_not_found}/{s.out_of_scope} "
@@ -251,7 +279,7 @@ def summary_row(s: VariantSummary) -> str:
         f"| {format_number(s.avg_cache_read_tokens)} "
         f"| ${s.total_cost_usd:.4f} "
         f"| {format_ms(s.p50_total_ms)} "
-        f"| {s.errors} |"
+        f"| {s.refusals} / {s.parse_errors} / {s.errors} |"
     )
 
 
@@ -269,11 +297,20 @@ def outcome_cell(outcome: Outcome | None) -> str:
         return "-"
     if outcome.answer is None:
         return "error"
-    status = outcome.answer.status.value
+    status = status_label(outcome.answer)
     if outcome.case.expected_key is None:
         return f"{status} {'✓' if outcome.found is False else '✗'}"
     mark = "✓" if outcome.cites_expected else ("~" if outcome.cites_relevant else "✗")
     return f"{status} {mark}"
+
+
+def status_label(answer: PolicyAnswer) -> str:
+    """The status, with the refusal category or the stop reason of a failed answer."""
+    if answer.status is AnswerStatus.REFUSAL:
+        return f"refusal ({answer.refusal_category or 'no category'})"
+    if answer.status is AnswerStatus.PARSE_ERROR:
+        return f"parse_error ({answer.stop_reason or 'no response'})"
+    return answer.status.value
 
 
 def render_cases(
@@ -320,10 +357,10 @@ def render_markdown(
         "",
         f"{len(cases)} questions from evals/rag_vs_full_set.jsonl; model {model}, effort {effort}.",
         "",
-        "| Variant | Cites expected | Cites any relevant | Invalid citations "
-        "| Out of scope not found | Avg input tokens | Avg cache read tokens | Total cost "
-        "| p50 latency | Errors |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Variant | Cites expected | Answered + cites expected | Cites any relevant "
+        "| Invalid citations | Out of scope not found | Avg input tokens | Avg cache read tokens "
+        "| Total cost | p50 latency | Refusals / parse errors / errors |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         *(summary_row(s) for s in summaries),
         "",
         "Input token breakdown (averages over the answers that report usage):",
@@ -335,13 +372,16 @@ def render_markdown(
         "Notes:",
         "",
         "- Cites expected: in-scope answers whose cited_sections include expected_section. "
+        "Answered + cites expected also needs status answered (found=true). "
         "Cites any relevant also accepts an also_relevant section.",
         "- Invalid citations: cited sections that fail the citation check, over all cited "
         "sections. For RAG a valid citation is a retrieved chunk; for full context, any "
         "section of the documents.",
         "- Avg input tokens: uncached input plus cache writes plus cache reads, everything the "
         "model read per request.",
-        "- Total cost includes cache writes (1.25x input) and cache reads.",
+        "- Total cost includes cache writes (1.25x input) and cache reads, and the answers "
+        "that were refused or did not parse.",
+        "- Refusals show their stop_details category; parse errors show the stop reason.",
         "- p50 latency: retrieval plus the model call for RAG; the model call for full context.",
         "",
         "## Per question",
@@ -356,9 +396,56 @@ def render_markdown(
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def write_report(markdown: str, results_dir: Path = RESULTS_DIR) -> Path:
+class AnswerRecord(BaseModel):
+    """One line of the answers file: what one variant answered for one case."""
+
+    model_config = ConfigDict(frozen=True)
+
+    case_id: str
+    variant: Variant
+    expected: str | None
+    error: str | None
+    # The retrieved sections for RAG, as "doc_id §section"; empty for full context.
+    retrieved: list[str]
+    answer: PolicyAnswer | None
+
+
+def to_record(outcome: Outcome) -> AnswerRecord:
+    case = outcome.case
+    answer = outcome.answer
+    return AnswerRecord(
+        case_id=case.id,
+        variant=outcome.variant,
+        expected=f"{case.doc_id} §{case.expected_section}" if case.expected_key else None,
+        error=outcome.error,
+        retrieved=[f"{c.doc_id} §{c.section_number}" for c in answer.chunks] if answer else [],
+        # The chunks are summarized in retrieved; their full text would only bloat the file.
+        answer=answer.model_copy(update={"chunks": []}) if answer else None,
+    )
+
+
+def output_stem(variants: Sequence[Variant]) -> str:
+    """h2_rag_vs_full for every variant; a run of one variant gets its own files, so it does not
+    overwrite the comparison."""
+    if set(variants) == set(Variant):
+        return REPORT_STEM
+    return REPORT_STEM + "_" + "_".join(v.value for v in variants)
+
+
+def write_report(markdown: str, stem: str = REPORT_STEM, results_dir: Path = RESULTS_DIR) -> Path:
     """Write the report and return its path."""
     results_dir.mkdir(parents=True, exist_ok=True)
-    path = results_dir / REPORT_FILENAME
+    path = results_dir / f"{stem}.md"
     path.write_text(markdown, encoding="utf-8")
+    return path
+
+
+def write_answers(
+    outcomes: Sequence[Outcome], stem: str = REPORT_STEM, results_dir: Path = RESULTS_DIR
+) -> Path:
+    """Write every answer as JSON Lines and return the path."""
+    results_dir.mkdir(parents=True, exist_ok=True)
+    path = results_dir / f"{stem}_answers.jsonl"
+    lines = (to_record(outcome).model_dump_json() for outcome in outcomes)
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
     return path

@@ -7,10 +7,11 @@ from decimal import Decimal
 from enum import StrEnum
 from html import escape
 from pathlib import Path
+from typing import Any
 
 import anthropic
 import psycopg
-from anthropic.types import MessageParam, ParsedMessage, TextBlockParam, Usage
+from anthropic.types import Message, MessageParam, TextBlockParam, Usage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from faredesk.booking import FareFamily
@@ -29,8 +30,9 @@ DEFAULT_MODEL = "claude-sonnet-5-5"
 # fare family filter, k=5.
 RETRIEVAL_K = 5
 RETRIEVAL_STRATEGY = ChunkStrategy.SECTION
-# The answer is a few paragraphs; the rest is room for adaptive thinking.
-MAX_TOKENS = 8_000
+# The answer is a few paragraphs; the rest is room for adaptive thinking. Raised from 8,000 so
+# a long thinking pass over the full-context prompt cannot cut the JSON short.
+MAX_TOKENS = 16_000
 
 
 class CitedSection(BaseModel):
@@ -38,14 +40,22 @@ class CitedSection(BaseModel):
 
     model_config = ConfigDict(frozen=True)
 
-    doc_id: str = Field(description="doc_id of the <rule> tag, for example fare_classic.")
-    section_number: str = Field(description="section of the <rule> tag, for example 4.2.")
+    # Generic on purpose: the RAG prompt shows <rule> tags, the full-context prompt <rule_doc>.
+    doc_id: str = Field(description="doc_id of the document, for example fare_classic.")
+    section_number: str = Field(description="Section number only, for example 4.2.")
 
 
+# The model thinks before it answers (adaptive thinking), so the schema does not ask it to write
+# its reasoning out: a "reasoning" field may trigger refusals in the reasoning_extraction
+# category (suspected, see docs/adr/0004-rag-vs-full-context.md). rules_applied is a short note of
+# which sections apply, not a chain of thought. Docstrings and descriptions here are sent to the
+# model as part of the JSON schema.
 class RuleAnswer(BaseModel):
     """Structured answer the model returns."""
 
-    reasoning: str = Field(description="Which rules apply and why, worked out before answering.")
+    rules_applied: str = Field(
+        description="The sections that apply and how they combine, in one or two sentences."
+    )
     answer: str = Field(description="Answer for the support agent, each statement cited.")
     cited_sections: list[CitedSection] = Field(description="Every section cited in answer.")
     found: bool = Field(description="False when the rules do not answer the question in full.")
@@ -59,7 +69,13 @@ class AnswerStatus(StrEnum):
     # A cited section is not among the retrieved chunks, or a found answer cites nothing.
     INVALID_CITATION = "invalid_citation"
     REFUSAL = "refusal"
+    # The text is not valid RuleAnswer JSON: usually cut short by a refusal or max_tokens.
     PARSE_ERROR = "parse_error"
+
+
+def answer_schema() -> dict[str, Any]:
+    """RuleAnswer as the JSON schema structured outputs accept (additionalProperties: false...)."""
+    return anthropic.transform_schema(RuleAnswer)
 
 
 class PolicyAnswer(BaseModel):
@@ -76,7 +92,6 @@ class PolicyAnswer(BaseModel):
     invalid_citations: list[CitedSection]
     # Empty for a full-context answer, which sees every document instead of retrieved chunks.
     chunks: list[RetrievedChunk]
-    # None when the answer could not be parsed: the SDK raises before returning the usage.
     # input_tokens is the uncached input only; cached tokens are counted apart.
     input_tokens: int | None
     output_tokens: int | None
@@ -85,6 +100,12 @@ class PolicyAnswer(BaseModel):
     cost_usd: Decimal | None
     retrieval_ms: int
     latency_ms: int  # model call only
+    # Why the model stopped (end_turn, max_tokens, refusal...); None only without a response.
+    stop_reason: str | None = None
+    # stop_details.category of a refusal, for example reasoning_extraction; None if not named.
+    refusal_category: str | None = None
+    # The text the model returned when it did not parse, to see where it was cut.
+    raw_text: str | None = None
 
 
 class NoChunksError(ValueError):
@@ -165,8 +186,8 @@ def decide_status(rule_answer: RuleAnswer, invalid: Sequence[CitedSection]) -> A
 def fallback_answer(reason: str) -> RuleAnswer:
     """Answer used when the model gives no usable answer."""
     return RuleAnswer(
-        reasoning=f"Automatic answer failed: {reason}",
-        answer="No answer could be produced; check the fare rules manually.",
+        rules_applied="",
+        answer=f"No answer could be produced ({reason}); check the fare rules manually.",
         cited_sections=[],
         found=False,
     )
@@ -208,6 +229,9 @@ class PolicyCall(BaseModel):
         invalid: list[CitedSection],
         usage: Usage | None,
         latency_ms: int,
+        stop_reason: str | None = None,
+        refusal_category: str | None = None,
+        raw_text: str | None = None,
     ) -> PolicyAnswer:
         return PolicyAnswer(
             question=self.question,
@@ -225,25 +249,44 @@ class PolicyCall(BaseModel):
             cost_usd=estimate_cost(self.model, usage) if usage else None,
             retrieval_ms=self.retrieval_ms,
             latency_ms=latency_ms,
+            stop_reason=stop_reason,
+            refusal_category=refusal_category,
+            raw_text=raw_text,
         )
 
-    def from_parse_error(self, error: ValidationError, latency_ms: int) -> PolicyAnswer:
-        reason = f"the answer did not match the schema ({error.error_count()} errors)."
-        logger.warning("Policy answer parse error for %r: %s", self.question, reason)
-        return self.result(fallback_answer(reason), AnswerStatus.PARSE_ERROR, [], None, latency_ms)
-
-    def from_response(self, response: ParsedMessage[RuleAnswer], latency_ms: int) -> PolicyAnswer:
+    def from_response(self, response: Message, latency_ms: int) -> PolicyAnswer:
+        """Check the stop reason first, then validate the JSON in code, so a failed answer keeps
+        its usage (and cost), its stop reason and its text."""
         usage = response.usage
-        if response.stop_reason == "refusal":
-            answer = fallback_answer("the model refused to answer.")
-            return self.result(answer, AnswerStatus.REFUSAL, [], usage, latency_ms)
-        if response.parsed_output is None:
-            reason = f"no structured answer (stop reason: {response.stop_reason})."
+        stop = response.stop_reason
+        text = response_text(response)
+        if stop == "refusal":
+            category = response.stop_details.category if response.stop_details else None
+            logger.warning(
+                "Policy answer refused for %r (category: %s).", self.question, category or "none"
+            )
+            answer = fallback_answer(f"the model refused to answer, category {category or 'none'}")
             return self.result(
-                fallback_answer(reason), AnswerStatus.PARSE_ERROR, [], usage, latency_ms
+                answer, AnswerStatus.REFUSAL, [], usage, latency_ms, stop, category, text or None
+            )
+        try:
+            rule_answer = RuleAnswer.model_validate_json(text)
+        except ValidationError as error:
+            reason = (
+                f"the answer did not match the schema ({error.error_count()} errors, "
+                f"stop reason {stop})"
+            )
+            logger.warning("Policy answer parse error for %r: %s.", self.question, reason)
+            return self.result(
+                fallback_answer(reason),
+                AnswerStatus.PARSE_ERROR,
+                [],
+                usage,
+                latency_ms,
+                stop,
+                raw_text=text,
             )
 
-        rule_answer = response.parsed_output
         invalid = invalid_citations_among(rule_answer.cited_sections, self.allowed_keys())
         status = decide_status(rule_answer, invalid)
         if status is AnswerStatus.INVALID_CITATION:
@@ -254,7 +297,12 @@ class PolicyCall(BaseModel):
                 ", ".join(cited),
                 self.describe_allowed(),
             )
-        return self.result(rule_answer, status, invalid, usage, latency_ms)
+        return self.result(rule_answer, status, invalid, usage, latency_ms, stop)
+
+
+def response_text(response: Message) -> str:
+    """The text blocks of a response joined; with structured outputs, the JSON answer."""
+    return "".join(block.text for block in response.content if block.type == "text")
 
 
 def to_fare_family(value: FareFamily | str | None) -> FareFamily | None:
@@ -304,16 +352,18 @@ def run_policy_call(
     """
     start = time.perf_counter()
     try:
-        response = client.messages.parse(
+        # create, not parse: parse validates inside the SDK and raises on a truncated answer,
+        # which loses the usage, the stop reason and the text.
+        response = client.messages.create(
             model=call.model,
             max_tokens=MAX_TOKENS,
             system=system,
             messages=call.messages(),
-            output_format=RuleAnswer,
-            output_config={"effort": call.effort.value},
+            output_config={
+                "effort": call.effort.value,
+                "format": {"type": "json_schema", "schema": answer_schema()},
+            },
         )
-    except ValidationError as error:
-        return call.from_parse_error(error, elapsed_ms(start))
     except anthropic.APIError as error:
         raise to_llm_error(error) from error
     return call.from_response(response, elapsed_ms(start))
