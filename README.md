@@ -28,6 +28,58 @@ uv run faredesk ingest --strategy all   # section, fixed or all (default)
 
 The first run downloads the model (about 120 MB) to fastembed's cache.
 
+Embeddings live in Postgres with pgvector, next to the bookings ([ADR 0003](docs/adr/0003-pgvector.md)).
+
+## Search the fare rules
+
+`faredesk search` embeds a question and prints the closest chunks by cosine similarity, as a table with the score, the section and a preview of the content. Run `faredesk ingest` first.
+
+```bash
+uv run faredesk search "Can I change the date on a Basic ticket?" --family Basic
+```
+
+Options:
+
+- `--family`: `Basic`, `Classic` or `Flex`. Searches that family's chunks plus the special cases. Omit it to search every chunk.
+- `--k`: number of chunks to return (default 5).
+- `--strategy`: `section` (default) or `fixed`.
+
+### Retrieval quality
+
+`faredesk retrieval-eval` runs the 46 in-scope questions of `evals/retrieval_set.jsonl` through every variant and writes `evals/results/h2_retrieval.md`. Recall@5 is the share of questions with a relevant section among the first 5 results:
+
+| Variant | Recall@5 | Strict recall@5 | MRR |
+|---|---:|---:|---:|
+| section, family filter (default) | 65% | 54% | 0.459 |
+| section, no filter | 59% | 50% | 0.422 |
+| fixed, family filter | 46% | 28% | 0.284 |
+| fixed, no filter | 41% | 24% | 0.269 |
+
+Strict recall@5 counts only the expected section, not the also-relevant ones. A third of the questions get no relevant section in the top 5, so retrieval is the weak point of the RAG path ([ADR 0004](docs/adr/0004-rag-vs-full-context.md)).
+
+## Ask a policy question
+
+`faredesk policy-ask` answers a question about the fare rules with RAG. It retrieves the 5 closest section chunks (with the family filter when `--family` is given), asks Claude for a structured answer, and checks that every cited section was among the retrieved chunks.
+
+```bash
+uv run faredesk policy-ask "Can I get a refund on a Flex ticket?" --family Flex
+```
+
+It prints the answer, the cited and retrieved sections, the status, and the tokens, cost and latency. Run `faredesk ingest` first; it needs `ANTHROPIC_API_KEY`.
+
+Options:
+
+- `--family`: the passenger's fare family. Omit it if unknown.
+- `--model`: model ID (default `claude-sonnet-5-5`).
+- `--effort`: effort level (default `high`).
+- `--json`: print the full result, retrieved chunks included, as JSON.
+
+For the current corpus, full context answers better than RAG: 16 of 18 questions answered with the expected citation, against 5 of 18 ([ADR 0004](docs/adr/0004-rag-vs-full-context.md)). To compare both on the eval set:
+
+```bash
+uv run faredesk rag-vs-full   # writes evals/results/h2_rag_vs_full.md
+```
+
 ## Triage a customer message
 
 `faredesk triage` reads one message from `data/messages.jsonl` by id, classifies it and prints the result as JSON (`request_type`, `needs_human`, ...).
@@ -41,7 +93,7 @@ Options:
 - `--id`: message id, for example `msg-002` (required).
 - `--model`: model ID (default `claude-haiku-5-5`).
 - `--effort`: effort level (default `low`).
-- `--prompt-version`: system prompt, `v1` (rules only) or `v2` (rules plus few-shot examples). The default is `v1`, but the recommended setting is `v2` ([ADR 0002](docs/adr/0002-modelo-para-clasificar.md)).
+- `--prompt-version`: system prompt, `v1` (rules only) or `v2` (rules plus few-shot examples). The default is `v1`, but the recommended setting is `v2` ([ADR 0002](docs/adr/0002-model-for-classification.md)).
 - `--path`: JSON Lines file with the messages (default `data/messages.jsonl`).
 
 To compare every model, effort and prompt version on the labeled set in `evals/triage_set.jsonl`:
