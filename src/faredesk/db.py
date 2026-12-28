@@ -1,7 +1,9 @@
 import psycopg
+from psycopg import sql
 from psycopg.rows import class_row
 from pydantic import BaseModel
 
+from faredesk.booking import Booking
 from faredesk.config import Settings
 
 CONNECT_TIMEOUT_SECONDS = 5
@@ -35,3 +37,12 @@ def check_database(connection: psycopg.Connection) -> DatabaseStatus:
     if status is None:
         raise RuntimeError("The database status query returned no rows.")
     return status
+
+
+def fetch_booking(connection: psycopg.Connection, pnr: str) -> Booking | None:
+    """Read one booking by its PNR, or None if it does not exist."""
+    query = sql.SQL("SELECT {columns} FROM bookings WHERE pnr = %(pnr)s").format(
+        columns=sql.SQL(", ").join(map(sql.Identifier, Booking.model_fields))
+    )
+    with connection.cursor(row_factory=class_row(Booking)) as cursor:
+        return cursor.execute(query, {"pnr": pnr}).fetchone()
