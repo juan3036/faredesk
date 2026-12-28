@@ -101,3 +101,17 @@ To compare every model, effort and prompt version on the labeled set in `evals/t
 ```bash
 uv run faredesk triage-eval   # writes evals/results/h1_triage.md and the predictions CSV
 ```
+
+## Propose a resolution
+
+`faredesk propose` triages one message from `data/messages.jsonl` and, if triage lets it through, runs the agent, which reads the booking, applies the fare rules and drafts a reply. A support agent reviews the proposal: nothing is refunded, changed or sent.
+
+```bash
+uv run faredesk propose --id msg-001
+```
+
+It prints the request type, the decision (`approve`, `deny` or `escalate`), the amounts, the citations, the draft reply, the agent's turns and tools, and the total cost of both steps. Triage uses the settings of [ADR 0002](docs/adr/0002-model-for-classification.md).
+
+If triage returns `request_type` `other` or `needs_human` true, the case is escalated without calling the agent.
+
+It needs `ANTHROPIC_API_KEY`, the seeded bookings and the indexed fare rules (`faredesk ingest`). Each agent run saves its conversation to `runs/`. Use `--path` to read another messages file.

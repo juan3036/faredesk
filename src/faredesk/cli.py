@@ -1,6 +1,7 @@
 import asyncio
 import sys
 import time
+from decimal import Decimal
 from enum import StrEnum
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -14,6 +15,8 @@ from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, get_client, stop_warning
 from faredesk.llm import ask as ask_model
 from faredesk.migrations import MigrationError, discover_migrations, migrate
+from faredesk.pipeline import PipelineResult
+from faredesk.pipeline import propose as propose_resolution
 from faredesk.pricing import get_price
 from faredesk.rag.answer import DEFAULT_MODEL as POLICY_MODEL_DEFAULT
 from faredesk.rag.answer import PolicyAnswer, answer_policy_question
@@ -445,6 +448,58 @@ def triage(
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
     typer.echo(result.model_dump_json(indent=2))
+
+
+def format_amount(amount: Decimal | None, currency: str) -> str:
+    """An amount with its currency; an escalated case has no amounts."""
+    return "n/a" if amount is None else f"{currency} {amount:.2f}"
+
+
+def format_proposal(result: PipelineResult) -> str:
+    """The result of the pipeline as the text a support agent reads."""
+    proposal = result.proposal
+    citations = ", ".join(f"{c.doc_id} §{c.section}" for c in proposal.rule_citations)
+    cost = f"${result.cost_usd:.6f}" if result.cost_usd is not None else "unknown"
+    return "\n".join(
+        [
+            f"Type: {result.triage.triage.request_type}",
+            f"Decision: {proposal.decision.value}",
+            f"Refund amount: {format_amount(proposal.refund_amount, proposal.currency)}",
+            f"Change fee: {format_amount(proposal.change_fee, proposal.currency)}",
+            f"Citations: {citations or 'none'}",
+            "",
+            "Draft reply:",
+            proposal.customer_reply,
+            "",
+            f"Turns: {result.turns}",
+            f"Tools used: {', '.join(result.tools_used) or 'none'}",
+            f"Total cost: {cost}",
+        ]
+    )
+
+
+@app.command()
+def propose(
+    message_id: Annotated[str, typer.Option("--id", help="Message id, for example msg-001.")],
+    path: Annotated[Path, typer.Option(help="JSON Lines file with the messages.")] = MESSAGES_PATH,
+) -> None:
+    """Triage one customer message and propose a resolution for a support agent to review."""
+    try:
+        result = propose_resolution(message_id, path=path)
+    # ValueError also covers pydantic's ValidationError for an invalid line in the file.
+    except (OSError, MessageNotFoundError, ValueError, LLMError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(format_proposal(result))
+    if result.agent is not None and result.agent.failure is not None:
+        typer.echo(
+            f"Warning: the agent submitted no proposal ({result.agent.failure.value}); "
+            "the case was escalated automatically.",
+            err=True,
+        )
 
 
 @app.command("triage-eval")
