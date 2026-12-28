@@ -57,11 +57,13 @@ FALLBACK_REPLIES: dict[Language, str] = {
 
 
 class AgentFailure(StrEnum):
-    """Why the loop ended without a proposal from the model."""
+    """Why a run ended without a proposal from the model."""
 
     TURN_LIMIT = "turn_limit"
     NO_PROPOSAL = "no_proposal"  # It ended its turn again after the reminder.
     STOPPED = "stopped"  # Refusal, token limit or any other stop; see stop_reason.
+    # Fixed workflow only: parse() rejected the answer, and its usage and cost are lost.
+    INVALID_OUTPUT = "invalid_output"
 
 
 class TokenUsage(BaseModel):

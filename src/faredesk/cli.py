@@ -559,3 +559,101 @@ def triage_eval(
     typer.echo(report_path.read_text(encoding="utf-8"))
     typer.echo(f"Report: {report_path}")
     typer.echo(f"Predictions: {predictions_path}")
+
+
+@app.command("workflow-vs-agent")
+def workflow_vs_agent(
+    eval_set: Annotated[
+        Path, typer.Option(help="JSON Lines file with the message ids and expected outcomes.")
+    ] = Path("evals/workflow_vs_agent_set.jsonl"),
+    path: Annotated[Path, typer.Option(help="JSON Lines file with the messages.")] = MESSAGES_PATH,
+    results_dir: Annotated[Path, typer.Option(help="Folder for the report and the CSV.")] = Path(
+        "evals/results"
+    ),
+    report_only: Annotated[
+        bool,
+        typer.Option(
+            "--report-only",
+            help="Build the report again from the CSV, manual review included. No requests.",
+        ),
+    ] = False,
+    force: Annotated[
+        bool, typer.Option("--force", help="Run even if it overwrites a manual review.")
+    ] = False,
+) -> None:
+    """Resolve a few messages with the fixed workflow and with the agent, and compare correct
+    decisions, cost, latency and model calls."""
+    # The eval code is not part of the installed package; import it from the repository.
+    if str(EVALS_DIR) not in sys.path:
+        sys.path.insert(0, str(EVALS_DIR))
+    import workflow_vs_agent as evaluation
+    from faredesk.agent.fixed_workflow import run_fixed
+    from faredesk.agent.loop import EFFORT, MODEL, run_agent
+    from faredesk.agent.tools import ToolName, ToolRegistry, database_dependencies
+    from faredesk.pipeline import TRIAGE_EFFORT, TRIAGE_MODEL, TRIAGE_PROMPT_VERSION
+
+    csv_path = results_dir / evaluation.CSV_FILENAME
+
+    def report_progress(row: evaluation.Row) -> None:
+        status = row.error or ("match" if row.decision_matches else "no match")
+        cost = evaluation.format_cost(row.cost_usd)
+        typer.echo(f"{row.message_id} {row.variant.value}: {status}, {cost}")
+
+    try:
+        cases = evaluation.load_cases(eval_set)
+        if report_only:
+            rows = evaluation.read_csv(csv_path)
+        else:
+            if not force and evaluation.has_manual_review(csv_path):
+                raise ValueError(f"{csv_path} has a manual review; use --force to overwrite it.")
+            pairs = evaluation.pair_messages(cases, load_messages(path))
+            client = get_client()
+
+            # Imported here: loading fastembed and onnxruntime slows down every other command.
+            from faredesk.rag.embeddings import Embedder
+
+            with get_connection(autocommit=True) as connection:
+                registry = ToolRegistry(database_dependencies(connection, Embedder()))
+                # Warm up the search, so the first message does not pay for it. It also fails
+                # here, before any request, if the rules are not indexed.
+                warm_up = registry.execute(
+                    ToolName.SEARCH_FARE_RULES.value, {"question": "refund", "fare_family": None}
+                )
+                if warm_up.is_error:
+                    raise ValueError("The fare rules are not indexed. Run 'faredesk ingest'.")
+                triages = {
+                    message.id: classify(
+                        message,
+                        model=TRIAGE_MODEL,
+                        effort=TRIAGE_EFFORT,
+                        client=client,
+                        prompt_version=TRIAGE_PROMPT_VERSION,
+                    )
+                    for _, message in pairs
+                }
+                runners: dict[evaluation.Variant, evaluation.RunFn] = {
+                    evaluation.Variant.FIXED: lambda message, triage: run_fixed(
+                        message, triage, client=client, registry=registry
+                    ),
+                    evaluation.Variant.AGENT: lambda message, triage: run_agent(
+                        message, triage, client=client, registry=registry
+                    ),
+                }
+                rows = evaluation.run_eval(pairs, triages, runners, on_row=report_progress)
+            evaluation.write_csv(rows, csv_path)
+    # ValueError also covers pydantic's ValidationError for a bad line or missing settings.
+    except (OSError, ValueError, LLMError) as error:
+        typer.echo(str(error), err=True)
+        raise typer.Exit(code=1) from error
+    except psycopg.Error as error:
+        typer.echo(f"Database error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+
+    reasons = {case.id: case.reason for case in cases}
+    report_path = evaluation.write_report(
+        evaluation.render_markdown(rows, reasons, MODEL, EFFORT.value), results_dir
+    )
+    typer.echo("")
+    typer.echo(report_path.read_text(encoding="utf-8"))
+    typer.echo(f"Report: {report_path}")
+    typer.echo(f"Manual review: fill in manual_correct and manual_notes in {csv_path}")

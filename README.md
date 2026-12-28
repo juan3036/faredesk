@@ -115,3 +115,19 @@ It prints the request type, the decision (`approve`, `deny` or `escalate`), the 
 If triage returns `request_type` `other` or `needs_human` true, the case is escalated without calling the agent.
 
 It needs `ANTHROPIC_API_KEY`, the seeded bookings and the indexed fare rules (`faredesk ingest`). Each agent run saves its conversation to `runs/`. Use `--path` to read another messages file.
+
+### Fixed workflow vs agent
+
+`run_fixed` (`src/faredesk/agent/fixed_workflow.py`) is the alternative to the agent: code always runs the same steps (`get_booking`, `search_fare_rules`, `calculate_penalty`) and the model is called once, to write the proposal. To compare both on the 5 messages of `evals/workflow_vs_agent_set.jsonl`:
+
+```bash
+uv run faredesk workflow-vs-agent   # writes evals/results/h3_workflow_vs_agent.md and .csv
+```
+
+Then review each proposal in the CSV against [domain.md](docs/domain.md), fill in `manual_correct` (`yes` or `no`) and `manual_notes`, and add the review to the report without calling the API:
+
+```bash
+uv run faredesk workflow-vs-agent --report-only
+```
+
+A new run refuses to overwrite a reviewed CSV unless you pass `--force`.
