@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.20.0",
     "fastembed>=0.10.0",
+    "mcp[cli]>=2,<3",
     "psycopg[binary]>=3.3.10",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
@@ -29,19 +30,19 @@ dev = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = ["src", "tests", "scripts", "evals"]
+src = ["src", "tests", "scripts", "evals", "."]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "ANN"]
 
 [tool.pytest.ini_options]
-# Lets tests import the modules in scripts/ and evals/.
-pythonpath = ["scripts", "evals"]
+# Lets tests import the modules in scripts/ and evals/, and the mcp_server package.
+pythonpath = ["scripts", "evals", "."]
 
 [tool.pyright]
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
-include = ["src", "tests", "scripts", "evals"]
-extraPaths = ["scripts", "evals"]
+include = ["src", "tests", "scripts", "evals", "mcp_server"]
+extraPaths = ["scripts", "evals", "."]
 venvPath = "."
 venv = ".venv"

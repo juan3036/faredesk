@@ -131,3 +131,22 @@ uv run faredesk workflow-vs-agent --report-only
 ```
 
 A new run refuses to overwrite a reviewed CSV unless you pass `--force`.
+
+## MCP server
+
+`mcp_server/server.py` is a read-only [MCP](https://modelcontextprotocol.io/) server, `andes-bookings`, that gives any MCP client access to the bookings and the fare rules over stdio:
+
+| Kind | Name | Returns |
+|---|---|---|
+| Tool | `get_booking(pnr)` | The booking, with the email masked (`a***@example.com`) |
+| Tool | `list_bookings_by_email(email)` | PNR, route, departure and status of each booking |
+| Resource | `fare-rules://{doc_id}` | A document of `data/fare_rules/`, in markdown |
+
+It connects as `faredesk_readonly`, a Postgres user that can only `SELECT` from `bookings`. Run `faredesk db-migrate` to create it and copy `MCP_DATABASE_URL` from `.env.example` to `.env`. It does not need `ANTHROPIC_API_KEY`.
+
+```bash
+uv run mcp dev mcp_server/server.py                                                # MCP Inspector (needs npx)
+claude mcp add andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py  # Claude Code
+```
+
+The server has no authentication: whoever can start it can read every booking.

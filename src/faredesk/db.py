@@ -1,7 +1,7 @@
 import psycopg
 from psycopg import sql
 from psycopg.rows import class_row
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from faredesk.booking import Booking
 from faredesk.config import Settings
@@ -16,14 +16,19 @@ class DatabaseStatus(BaseModel):
     has_vector: bool
 
 
-def get_connection(*, autocommit: bool = False) -> psycopg.Connection:
-    """Open a new connection to the database configured in DATABASE_URL."""
-    settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
+def connect(database_url: SecretStr, *, autocommit: bool = False) -> psycopg.Connection:
+    """Open a new connection to the given database."""
     return psycopg.connect(
-        settings.database_url.get_secret_value(),
+        database_url.get_secret_value(),
         connect_timeout=CONNECT_TIMEOUT_SECONDS,
         autocommit=autocommit,
     )
+
+
+def get_connection(*, autocommit: bool = False) -> psycopg.Connection:
+    """Open a new connection to the database configured in DATABASE_URL."""
+    settings = Settings()  # pyright: ignore[reportCallIssue]  # values come from the environment
+    return connect(settings.database_url, autocommit=autocommit)
 
 
 def check_database(connection: psycopg.Connection) -> DatabaseStatus:
@@ -46,3 +51,13 @@ def fetch_booking(connection: psycopg.Connection, pnr: str) -> Booking | None:
     )
     with connection.cursor(row_factory=class_row(Booking)) as cursor:
         return cursor.execute(query, {"pnr": pnr}).fetchone()
+
+
+def fetch_bookings_by_email(connection: psycopg.Connection, email: str) -> list[Booking]:
+    """Read the bookings of one email, ignoring case, earliest departure first."""
+    query = sql.SQL(
+        "SELECT {columns} FROM bookings WHERE lower(email) = lower(%(email)s) "
+        "ORDER BY departure_at, pnr"
+    ).format(columns=sql.SQL(", ").join(map(sql.Identifier, Booking.model_fields)))
+    with connection.cursor(row_factory=class_row(Booking)) as cursor:
+        return cursor.execute(query, {"email": email}).fetchall()
