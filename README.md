@@ -114,7 +114,11 @@ It prints the request type, the decision (`approve`, `deny` or `escalate`), the 
 
 If triage returns `request_type` `other` or `needs_human` true, the case is escalated without calling the agent.
 
-It needs `ANTHROPIC_API_KEY`, the seeded bookings and the indexed fare rules (`faredesk ingest`). Each agent run saves its conversation to `runs/`. Use `--path` to read another messages file.
+The agent reads bookings only through the [MCP server](#mcp-server): `get_booking` is its tool, and `calculate_penalty` calls it too. `search_fare_rules`, `calculate_penalty` and `submit_proposal` run in the CLI process. By default the CLI launches the server over stdio; set `MCP_SERVER_URL` to use one that is already running over Streamable HTTP.
+
+![Flowchart from the customer message to the proposal: triage, tool registry, agent loop, and the MCP server that supplies the booking](docs/img/agent-flow.png)
+
+`faredesk propose` needs `ANTHROPIC_API_KEY`, `MCP_DATABASE_URL` (unless `MCP_SERVER_URL` is set), the seeded bookings and the indexed fare rules (`faredesk ingest`). Each agent run saves its conversation to `runs/`. Use `--path` to read another messages file.
 
 ### Fixed workflow vs agent
 
@@ -146,7 +150,8 @@ It connects as `faredesk_readonly`, a Postgres user that can only `SELECT` from 
 
 ```bash
 uv run mcp dev mcp_server/server.py                                                # MCP Inspector (needs npx)
-claude mcp add andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py  # Claude Code
+claude mcp add andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py  # Claude Code -- local, only faredesk can see the mcp
+claude mcp add --scope user andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py # Scope added for the user, so now the mcp is visible from any Claude Code session of the user.
 ```
 
 The server has no authentication: whoever can start it can read every booking.

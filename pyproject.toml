@@ -4,6 +4,7 @@ version = "0.1.0"
 requires-python = ">=3.12"
 dependencies = [
     "anthropic>=2.20.0",
+    "anyio>=4.16.0",
     "fastembed>=0.10.0",
     "mcp[cli]>=2,<3",
     "psycopg[binary]>=3.3.10",
@@ -38,6 +39,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "ANN"]
 [tool.pytest.ini_options]
 # Lets tests import the modules in scripts/ and evals/, and the mcp_server package.
 pythonpath = ["scripts", "evals", "."]
+markers = ["integration: starts a real subprocess or service; skip with -m 'not integration'"]
 
 [tool.pyright]
 typeCheckingMode = "standard"

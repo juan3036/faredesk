@@ -25,9 +25,8 @@ from faredesk.agent.loop import (
     build_first_message,
     fallback_proposal,
 )
-from faredesk.agent.tools import Proposal, ToolName, ToolRegistry, database_dependencies
-from faredesk.booking import Booking, FareFamily
-from faredesk.db import get_connection
+from faredesk.agent.tools import Proposal, ToolName, ToolRegistry, parse_booking
+from faredesk.booking import FareFamily
 from faredesk.llm import LLMError, get_client, to_llm_error
 from faredesk.policy.penalty import RequestType
 from faredesk.triage.classify import (
@@ -88,7 +87,7 @@ def gather_facts(triage: TicketTriage, registry: ToolRegistry) -> tuple[str, lis
     else:
         booking = run("booking", ToolName.GET_BOOKING, {"pnr": triage.pnr})
         if booking is not None:
-            fare_family = Booking.model_validate_json(booking).fare_family
+            fare_family = parse_booking(booking).fare_family
 
     run(
         "fare_rules",
@@ -184,12 +183,10 @@ def run_fixed(
         raise LLMError(f"Invalid settings: {error}") from error
 
     if registry is None:
-        # Imported here: loading fastembed and onnxruntime is slow.
-        from faredesk.rag.embeddings import Embedder
+        # Imported here: loading the embedding model and the MCP client is slow.
+        from faredesk.agent.wiring import open_registry
 
-        # Autocommit: no transaction stays open while the model is writing.
-        with get_connection(autocommit=True) as connection:
-            registry = ToolRegistry(database_dependencies(connection, Embedder()))
+        with open_registry() as registry:
             return run_fixed(message, triage, client=client, registry=registry, runs_dir=runs_dir)
 
     system = load_system_prompt(REFERENCE_DATE, PROMPT_PATH)

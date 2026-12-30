@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from faredesk import cli
 from faredesk.agent.loop import FALLBACK_REPLIES
+from faredesk.agent.tools import ToolServerError
 from faredesk.llm import LLMError
 from faredesk.pipeline import PipelineResult, propose
 from faredesk.policy.penalty import Decision
@@ -207,6 +208,7 @@ def test_command_warns_when_the_agent_fails(
         MessageNotFoundError("No message."),
         LLMError("API error."),
         psycopg.OperationalError("Database is down."),
+        ToolServerError("MCP server is down."),
     ],
 )
 def test_command_reports_errors(error: Exception, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,20 +1,21 @@
 """The tools of the agent: input models, functions, API definitions and the registry.
 
-Each tool is a Pydantic input model plus a function. The definition sent to the API is generated
+get_booking comes from an MCP server (see mcp_tools.py); the other tools are local. Each local
+tool is a Pydantic input model plus a function. The definition sent to the API is generated
 from the model, so the schema the model sees and the validation we run cannot drift apart.
 Docstrings and field descriptions of the input models are part of that schema: they are prompt
 text, written for the model.
 """
 
+import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
-from typing import Annotated, Any, Literal, NamedTuple, Self
+from typing import Annotated, Any, Literal, NamedTuple, Protocol, Self
 
 import anthropic
-import psycopg
 from anthropic.types import ToolParam
 from pydantic import (
     BaseModel,
@@ -27,7 +28,6 @@ from pydantic import (
 )
 
 from faredesk.booking import Booking, FareFamily
-from faredesk.db import fetch_booking
 from faredesk.policy.penalty import (
     Decision,
     PenaltyRequest,
@@ -36,8 +36,7 @@ from faredesk.policy.penalty import (
     calculate_penalty,
 )
 from faredesk.rag.answer import format_rule
-from faredesk.rag.search import QueryEmbedder, RetrievedChunk, search_rules
-from faredesk.reference import REFERENCE_NOW
+from faredesk.rag.search import RetrievedChunk
 
 
 class ToolName(StrEnum):
@@ -66,10 +65,6 @@ NonBlankStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 
 class ToolInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-
-
-class GetBookingInput(ToolInput):
-    pnr: Pnr
 
 
 class SearchFareRulesInput(ToolInput):
@@ -182,40 +177,53 @@ class ToolError(Exception):
     """An expected failure. Its message is sent to the model, so it says what to do next."""
 
 
+class ToolServerError(Exception):
+    """The MCP server cannot be reached or broke the protocol. The model cannot fix it."""
+
+
+class ToolResult(NamedTuple):
+    """What goes back to the model in a tool_result block."""
+
+    content: str
+    is_error: bool
+
+
+class RemoteTools(Protocol):
+    """Tools that run in another process, which also validates their input."""
+
+    def definitions(self) -> list[ToolParam]: ...
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult: ...
+
+
 @dataclass(frozen=True)
 class ToolDependencies:
-    """What the tools need from outside, injected so that tests need no database or embedder."""
+    """What the local tools need from outside, injected so that tests need none of it."""
 
-    find_booking: Callable[[str], Booking | None]
+    # Raises ToolError if the booking cannot be read.
+    find_booking: Callable[[str], Booking]
     search_rules: Callable[[str, FareFamily | None], list[RetrievedChunk]]
     now: datetime
 
 
-def database_dependencies(
-    connection: psycopg.Connection, embedder: QueryEmbedder, now: datetime = REFERENCE_NOW
-) -> ToolDependencies:
-    """The real dependencies. The connection and the embedder are reused by every call."""
-    return ToolDependencies(
-        find_booking=lambda pnr: fetch_booking(connection, pnr),
-        search_rules=lambda question, family: search_rules(
-            question, family, embedder=embedder, connection=connection
-        ),
-        now=now,
-    )
+def parse_booking(content: str) -> Booking:
+    """The booking in a get_booking result.
+
+    The server never sends the full email, so `email` holds the masked one: show it, but do not
+    compare it or write to it.
+    """
+    data = json.loads(content)
+    data["email"] = data.pop("email_masked")
+    # A field added to the server's answer must not break the agent.
+    return Booking.model_validate(data, extra="ignore")
 
 
-def require_booking(pnr: str, deps: ToolDependencies) -> Booking:
-    booking = deps.find_booking(pnr)
-    if booking is None:
-        raise ToolError(
-            f"No booking exists with PNR {pnr}. Check that it matches the customer's message "
-            "exactly. If it does, do not guess another PNR: submit a proposal to escalate."
-        )
-    return booking
-
-
-def run_get_booking(tool_input: GetBookingInput, deps: ToolDependencies) -> str:
-    return require_booking(tool_input.pnr, deps).model_dump_json()
+def read_booking(remote: RemoteTools, pnr: str) -> Booking:
+    """Read a booking with the same tool the model uses."""
+    content, is_error = remote.call_tool(ToolName.GET_BOOKING.value, {"pnr": pnr})
+    if is_error:
+        raise ToolError(content)
+    return parse_booking(content)
 
 
 def run_search_fare_rules(tool_input: SearchFareRulesInput, deps: ToolDependencies) -> str:
@@ -259,7 +267,7 @@ def run_calculate_penalty(tool_input: CalculatePenaltyInput, deps: ToolDependenc
         request = PenaltyRequest.model_validate(tool_input.model_dump(exclude={"pnr"}))
     except ValidationError as error:
         raise ToolError(describe_validation_error(error)) from error
-    booking = require_booking(tool_input.pnr, deps)
+    booking = deps.find_booking(tool_input.pnr)
     result = calculate_penalty(booking, request, deps.now)
     return PenaltyOutput.from_result(result).model_dump_json()
 
@@ -293,21 +301,6 @@ class Tool[InputT: BaseModel]:
             "strict": True,
         }
 
-
-GET_BOOKING = Tool(
-    name=ToolName.GET_BOOKING,
-    description=(
-        "Reads one booking from the airline's database by its PNR. Returns the passenger's name "
-        "and email, fare family, route, departure and purchase times, ticket price and taxes, "
-        "status, who cancelled it, the original departure if the airline moved the flight, and "
-        "whether the flight was flown or missed. Call it first whenever the customer gives a PNR: "
-        "the booking, not the customer's message, is the source of truth. Use the name and email "
-        "to check that the sender matches the booking. It is read-only and cannot search by name, "
-        "email or route. Returns an error if the PNR does not exist."
-    ),
-    input_model=GetBookingInput,
-    run=run_get_booking,
-)
 
 SEARCH_FARE_RULES = Tool(
     name=ToolName.SEARCH_FARE_RULES,
@@ -359,8 +352,7 @@ SUBMIT_PROPOSAL = Tool(
 )
 
 # A fixed order keeps the request prefix identical between calls, which prompt caching needs.
-TOOLS: tuple[Tool[Any], ...] = (
-    GET_BOOKING,
+LOCAL_TOOLS: tuple[Tool[Any], ...] = (
     SEARCH_FARE_RULES,
     CALCULATE_PENALTY,
     SUBMIT_PROPOSAL,
@@ -368,13 +360,6 @@ TOOLS: tuple[Tool[Any], ...] = (
 
 
 # --- Registry ------------------------------------------------------------------------------
-
-
-class ToolResult(NamedTuple):
-    """What goes back to the model in a tool_result block."""
-
-    content: str
-    is_error: bool
 
 
 def describe_validation_error(error: ValidationError) -> str:
@@ -387,25 +372,36 @@ def describe_validation_error(error: ValidationError) -> str:
 
 
 class ToolRegistry:
-    """Validates and runs the tool calls of the model."""
+    """Runs the tool calls of the model, here or in the MCP server."""
 
-    def __init__(self, deps: ToolDependencies, tools: Sequence[Tool[Any]] = TOOLS) -> None:
+    def __init__(
+        self,
+        deps: ToolDependencies,
+        remote: RemoteTools,
+        tools: Sequence[Tool[Any]] = LOCAL_TOOLS,
+    ) -> None:
         self._deps = deps
+        self._remote = remote
+        self._remote_names = [definition["name"] for definition in remote.definitions()]
         self._tools: dict[str, Tool[Any]] = {tool.name.value: tool for tool in tools}
 
     def definitions(self) -> list[ToolParam]:
-        """The value of the `tools` parameter of the Messages API."""
-        return [tool.definition() for tool in self._tools.values()]
+        """The value of the `tools` parameter of the Messages API: remote tools first."""
+        return [*self._remote.definitions(), *(tool.definition() for tool in self._tools.values())]
 
     def execute(self, name: str, input: object) -> ToolResult:
         """Run one tool call. Failures the model can act on come back with is_error=True.
 
-        Anything else (the database is down, a bug) is raised: the model cannot fix it, and the
-        loop must not carry on as if it could.
+        Anything else (the MCP session or the database connection is lost, a bug) is raised: the
+        model cannot fix it, and the loop must not carry on as if it could.
         """
+        if name in self._remote_names:
+            if not isinstance(input, dict):
+                return ToolResult("Invalid input: it must be a JSON object.", True)
+            return self._remote.call_tool(name, input)
         tool = self._tools.get(name)
         if tool is None:
-            available = ", ".join(self._tools)
+            available = ", ".join([*self._remote_names, *self._tools])
             return ToolResult(f"Unknown tool '{name}'. Available tools: {available}.", True)
         try:
             tool_input = tool.input_model.model_validate(input)

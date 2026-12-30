@@ -17,9 +17,7 @@ from faredesk.agent.tools import (
     Proposal,
     ToolName,
     ToolRegistry,
-    database_dependencies,
 )
-from faredesk.db import get_connection
 from faredesk.llm import Effort, LLMError, get_client, to_llm_error
 from faredesk.policy.penalty import Decision
 from faredesk.pricing import estimate_cost
@@ -270,9 +268,10 @@ def run_agent(
 ) -> AgentResult:
     """Propose a resolution for one triaged customer message.
 
-    Without a registry, the tools use the database and the local embedding model. If the model
-    submits no valid proposal, the result is an escalation with failure set. The conversation is
-    saved to runs_dir. Raises LLMError if a request fails and lets database errors through.
+    Without a registry, the tools use the MCP server, the database and the local embedding model.
+    If the model submits no valid proposal, the result is an escalation with failure set. The
+    conversation is saved to runs_dir. Raises LLMError if a request fails and ToolServerError if
+    the MCP server does, and lets database errors through.
     """
     try:
         client = client or get_client()
@@ -280,12 +279,10 @@ def run_agent(
         raise LLMError(f"Invalid settings: {error}") from error
 
     if registry is None:
-        # Imported here: loading fastembed and onnxruntime is slow.
-        from faredesk.rag.embeddings import Embedder
+        # Imported here: loading the embedding model and the MCP client is slow.
+        from faredesk.agent.wiring import open_registry
 
-        # Autocommit: no transaction stays open while the model is thinking.
-        with get_connection(autocommit=True) as connection:
-            registry = ToolRegistry(database_dependencies(connection, Embedder()))
+        with open_registry() as registry:
             return run_agent(message, triage, client=client, registry=registry, runs_dir=runs_dir)
 
     system = load_system_prompt(REFERENCE_DATE, PROMPT_PATH)

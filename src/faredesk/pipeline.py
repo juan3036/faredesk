@@ -79,8 +79,8 @@ def propose(
 
     A message that triage marks as 'other' or needs_human is escalated without calling the
     agent. client, registry and runs_dir are passed on to the steps. Raises
-    MessageNotFoundError for an unknown id, LLMError if a request fails, and lets database
-    errors through.
+    MessageNotFoundError for an unknown id, LLMError if a request fails, ToolServerError if the
+    MCP server does, and lets database errors through.
     """
     message = load_message(message_id, path)
     triage = classify(

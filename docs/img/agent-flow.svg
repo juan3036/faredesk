@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1700 1430" width="1700" height="1430" font-family="Helvetica, Arial, sans-serif">
+<title>faredesk agent flow with the MCP server</title>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#475569"/></marker></defs>
+<rect width="1700" height="1430" fill="#ffffff"/>
+<text x="60" y="52" font-size="26" font-weight="700" fill="#0f172a" text-anchor="start">faredesk: from a customer message to a proposal</text>
+<text x="60" y="80" font-size="15" font-weight="400" fill="#475569" text-anchor="start">The agent gets the booking from the andes-bookings MCP server. Its other tools run in the same process.</text>
+<rect x="270" y="590" width="850" height="705" rx="16" fill="#f8fafc" stroke="#94a3b8" stroke-width="2" stroke-dasharray="8 6"/>
+<text x="290" y="617" font-size="16" font-weight="700" fill="#0f172a" text-anchor="start">Agent loop</text>
+<rect x="360" y="110" width="340" height="54" rx="27" fill="#ffffff" stroke="#64748b" stroke-width="2"/>
+<text x="530.0" y="142.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Customer message</text>
+<path d="M530 164V196" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="360" y="198" width="340" height="70" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+<text x="530.0" y="228.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Triage</text>
+<text x="530.0" y="248.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">claude-haiku-5-5</text>
+<path d="M530 268V300" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M530 302.0L700.0 357L530 412.0L360.0 357Z" fill="#fef9c3" stroke="#ca8a04" stroke-width="2"/>
+<text x="530" y="352" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Straight to a person?</text>
+<text x="530" y="372" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">needs_human or type &quot;other&quot;</text>
+<path d="M700 357H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="714" y="347" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">Yes</text>
+<rect x="790" y="315" width="300" height="84" rx="10" fill="#fee2e2" stroke="#dc2626" stroke-width="2"/>
+<text x="940.0" y="352.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Escalation proposal</text>
+<text x="940.0" y="372.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">built in code, without the model</text>
+<path d="M530 412V448" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="542" y="435" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">No</text>
+<rect x="360" y="450" width="340" height="108" rx="10" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="530.0" y="479.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Open the tool registry</text>
+<text x="530.0" y="499.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">1. Connect to the MCP server (stdio or URL)</text>
+<text x="530.0" y="519.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">2. List its tools, keep get_booking</text>
+<text x="530.0" y="539.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">3. Add the three local tools</text>
+<path d="M530 558V638" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="360" y="640" width="340" height="76" rx="10" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+<text x="530.0" y="663.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Ask the model</text>
+<text x="530.0" y="683.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">claude-sonnet-5-5, at most 8 turns</text>
+<text x="530.0" y="703.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">triage + message + tools + results so far</text>
+<path d="M530 716V738" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M530 740.0L700.0 790L530 840.0L360.0 790Z" fill="#fef9c3" stroke="#ca8a04" stroke-width="2"/>
+<text x="530" y="795" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Tool call?</text>
+<path d="M700 790H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="714" y="780" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">No</text>
+<rect x="790" y="752" width="300" height="76" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="2"/>
+<text x="940.0" y="785.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Ended without a proposal</text>
+<text x="940.0" y="805.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">the first time, it gets one reminder</text>
+<path d="M850 752V678H702" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="716" y="668" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">Send the reminder</text>
+<path d="M1000 752V401" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="1012" y="490" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">Already reminded, other stop</text>
+<text x="1012" y="509" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">reason, or no turns left</text>
+<path d="M530 840V878" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="542" y="864" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">Yes</text>
+<rect x="360" y="880" width="340" height="76" rx="10" fill="#ffffff" stroke="#64748b" stroke-width="2"/>
+<text x="530.0" y="913.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle" font-family="Menlo, Consolas, monospace">registry.execute</text>
+<text x="530.0" y="933.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">runs each call where its tool lives</text>
+<path d="M700 918H745M745 918V1238" fill="none" stroke="#475569" stroke-width="2"/>
+<path d="M745 918H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="790" y="880" width="300" height="76" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="940.0" y="913.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle" font-family="Menlo, Consolas, monospace">search_fare_rules</text>
+<text x="940.0" y="933.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">local: semantic search</text>
+<path d="M745 1023H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="790" y="985" width="300" height="76" rx="10" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="940.0" y="1018.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle" font-family="Menlo, Consolas, monospace">get_booking</text>
+<text x="940.0" y="1038.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">remote: MCP tool</text>
+<path d="M745 1128H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="790" y="1090" width="300" height="76" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="940.0" y="1123.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle" font-family="Menlo, Consolas, monospace">calculate_penalty</text>
+<text x="940.0" y="1143.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">local: deterministic Python</text>
+<path d="M745 1238H788" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<rect x="790" y="1200" width="300" height="76" rx="10" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="940.0" y="1233.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle" font-family="Menlo, Consolas, monospace">submit_proposal</text>
+<text x="940.0" y="1253.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">local: validates and ends the loop</text>
+<path d="M1092 918H1448" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M1450 882v72a95.0 10 0 0 0 190 0v-72" fill="#f1f5f9" stroke="#475569" stroke-width="2"/><ellipse cx="1545.0" cy="882" rx="95.0" ry="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+<text x="1545.0" y="921.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Postgres</text>
+<text x="1545.0" y="941.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">fare rules (pgvector)</text>
+<rect x="1190" y="985" width="200" height="181" rx="10" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="1290.0" y="1050.5" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">andes-bookings</text>
+<text x="1290.0" y="1070.5" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">MCP server</text>
+<text x="1290.0" y="1090.5" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">read-only access</text>
+<text x="1290.0" y="1110.5" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">masks the email</text>
+<path d="M1092 1023H1188" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M1092 1128H1188" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="1156" y="1116" font-size="13.5" font-weight="600" fill="#475569" text-anchor="middle">booking</text>
+<text x="1156" y="1011" font-size="13.5" font-weight="600" fill="#475569" text-anchor="middle">booking</text>
+<path d="M1392 1075H1448" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)" marker-start="url(#a)"/>
+<path d="M1450 1039v72a95.0 10 0 0 0 190 0v-72" fill="#f1f5f9" stroke="#475569" stroke-width="2"/><ellipse cx="1545.0" cy="1039" rx="95.0" ry="10" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+<text x="1545.0" y="1078.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Postgres</text>
+<text x="1545.0" y="1098.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">bookings</text>
+<path d="M530 956V1008" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<path d="M530 1010.0L700.0 1065L530 1120.0L360.0 1065Z" fill="#fef9c3" stroke="#ca8a04" stroke-width="2"/>
+<text x="530" y="1060" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Valid proposal</text>
+<text x="530" y="1080" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">submitted?</text>
+<path d="M360 1065H310V678H358" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<g transform="translate(300 870) rotate(-90)">
+<text x="0" y="0" font-size="13.5" font-weight="600" fill="#475569" text-anchor="middle">No: add the tool results</text>
+</g>
+<path d="M530 1120V1328" fill="none" stroke="#475569" stroke-width="2" stroke-linejoin="round" marker-end="url(#a)"/>
+<text x="542" y="1145" font-size="13.5" font-weight="600" fill="#475569" text-anchor="start">Yes</text>
+<rect x="360" y="1330" width="340" height="64" rx="32" fill="#dcfce7" stroke="#16a34a" stroke-width="2"/>
+<text x="530.0" y="1357.0" font-size="16" font-weight="600" fill="#0f172a" text-anchor="middle">Proposal</text>
+<text x="530.0" y="1377.0" font-size="13.5" font-weight="400" fill="#334155" text-anchor="middle">for a person to review</text>
+<rect x="790" y="1351" width="20" height="20" rx="4" fill="#ede9fe" stroke="#7c3aed" stroke-width="2"/>
+<text x="818" y="1366" font-size="14" font-weight="400" fill="#0f172a" text-anchor="start">Claude model</text>
+<rect x="955" y="1351" width="20" height="20" rx="4" fill="#ffedd5" stroke="#ea580c" stroke-width="2"/>
+<text x="983" y="1366" font-size="14" font-weight="400" fill="#0f172a" text-anchor="start">MCP</text>
+<rect x="1120" y="1351" width="20" height="20" rx="4" fill="#dbeafe" stroke="#2563eb" stroke-width="2"/>
+<text x="1148" y="1366" font-size="14" font-weight="400" fill="#0f172a" text-anchor="start">Local tool</text>
+<rect x="1285" y="1351" width="20" height="20" rx="4" fill="#ffffff" stroke="#64748b" stroke-width="2"/>
+<text x="1313" y="1366" font-size="14" font-weight="400" fill="#0f172a" text-anchor="start">Plain code</text>
+<rect x="1450" y="1351" width="20" height="20" rx="4" fill="#f1f5f9" stroke="#475569" stroke-width="2"/>
+<text x="1478" y="1366" font-size="14" font-weight="400" fill="#0f172a" text-anchor="start">Database</text>
+</svg>

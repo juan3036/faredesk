@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from pydantic import SecretStr
+from pydantic import HttpUrl, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/faredesk/config.py -> the repository root is two levels above this package.
@@ -19,6 +19,8 @@ class Settings(BaseSettings):
 
     anthropic_api_key: SecretStr
     database_url: SecretStr
+    # Without it, the agent launches mcp_server/server.py and talks to it over stdio.
+    mcp_server_url: HttpUrl | None = None
 
 
 class McpSettings(BaseSettings):

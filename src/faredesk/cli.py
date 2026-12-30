@@ -10,6 +10,7 @@ from typing import Annotated
 import psycopg
 import typer
 
+from faredesk.agent.tools import ToolServerError
 from faredesk.booking import FareFamily
 from faredesk.db import check_database, get_connection
 from faredesk.llm import Effort, LLMError, get_async_client, get_client, stop_warning
@@ -487,7 +488,7 @@ def propose(
     try:
         result = propose_resolution(message_id, path=path)
     # ValueError also covers pydantic's ValidationError for an invalid line in the file.
-    except (OSError, MessageNotFoundError, ValueError, LLMError) as error:
+    except (OSError, MessageNotFoundError, ValueError, LLMError, ToolServerError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
     except psycopg.Error as error:
@@ -589,7 +590,7 @@ def workflow_vs_agent(
     import workflow_vs_agent as evaluation
     from faredesk.agent.fixed_workflow import run_fixed
     from faredesk.agent.loop import EFFORT, MODEL, run_agent
-    from faredesk.agent.tools import ToolName, ToolRegistry, database_dependencies
+    from faredesk.agent.tools import ToolName
     from faredesk.pipeline import TRIAGE_EFFORT, TRIAGE_MODEL, TRIAGE_PROMPT_VERSION
 
     csv_path = results_dir / evaluation.CSV_FILENAME
@@ -609,11 +610,10 @@ def workflow_vs_agent(
             pairs = evaluation.pair_messages(cases, load_messages(path))
             client = get_client()
 
-            # Imported here: loading fastembed and onnxruntime slows down every other command.
-            from faredesk.rag.embeddings import Embedder
+            # Imported here: loading it slows down every other command.
+            from faredesk.agent.wiring import open_registry
 
-            with get_connection(autocommit=True) as connection:
-                registry = ToolRegistry(database_dependencies(connection, Embedder()))
+            with open_registry() as registry:
                 # Warm up the search, so the first message does not pay for it. It also fails
                 # here, before any request, if the rules are not indexed.
                 warm_up = registry.execute(
@@ -642,7 +642,7 @@ def workflow_vs_agent(
                 rows = evaluation.run_eval(pairs, triages, runners, on_row=report_progress)
             evaluation.write_csv(rows, csv_path)
     # ValueError also covers pydantic's ValidationError for a bad line or missing settings.
-    except (OSError, ValueError, LLMError) as error:
+    except (OSError, ValueError, LLMError, ToolServerError) as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(code=1) from error
     except psycopg.Error as error:

@@ -5,12 +5,22 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
+from anthropic.types import ToolParam
 
 from booking_data import booking_data
-from faredesk.agent.tools import Proposal, ToolDependencies, ToolRegistry
+from faredesk.agent.tools import (
+    Proposal,
+    ToolDependencies,
+    ToolRegistry,
+    ToolResult,
+    ToolServerError,
+    parse_booking,
+    read_booking,
+)
 from faredesk.booking import Booking, FareFamily
 from faredesk.rag.search import RetrievedChunk
 from faredesk.reference import REFERENCE_NOW
+from mcp_server.server import BookingDetails
 
 BOOKING = Booking.model_validate(booking_data())
 CHUNK = RetrievedChunk(
@@ -21,6 +31,25 @@ CHUNK = RetrievedChunk(
     context_prefix="Classic Fare > 4.2 Refund",
     score=0.8,
 )
+
+
+class FakeRemote:
+    """Stands in for the MCP server: knows one booking and answers in the server's format."""
+
+    def definitions(self) -> list[ToolParam]:
+        return [
+            {
+                "name": "get_booking",
+                "description": "Reads a booking.",
+                "input_schema": {"type": "object", "properties": {"pnr": {"type": "string"}}},
+            }
+        ]
+
+    def call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        assert name == "get_booking"
+        if arguments["pnr"] != BOOKING.pnr:
+            return ToolResult(f"No booking exists with PNR {arguments['pnr']}.", True)
+        return ToolResult(BookingDetails.from_booking(BOOKING).model_dump_json(), False)
 
 
 def make_registry(
@@ -34,12 +63,14 @@ def make_registry(
             searches.append((question, family))
         return [CHUNK] if chunks is None else chunks
 
+    remote = FakeRemote()
     return ToolRegistry(
         ToolDependencies(
-            find_booking=lambda pnr: BOOKING if pnr == BOOKING.pnr else None,
+            find_booking=lambda pnr: read_booking(remote, pnr),
             search_rules=search,
             now=REFERENCE_NOW,
-        )
+        ),
+        remote,
     )
 
 
@@ -71,7 +102,7 @@ def nodes(schema: object) -> Iterator[dict[str, Any]]:
 # --- Definitions ---------------------------------------------------------------------------
 
 
-def test_definitions_list_the_four_tools_as_strict() -> None:
+def test_definitions_list_the_four_tools_and_the_local_ones_are_strict() -> None:
     definitions = make_registry().definitions()
 
     assert [d["name"] for d in definitions] == [
@@ -80,15 +111,15 @@ def test_definitions_list_the_four_tools_as_strict() -> None:
         "calculate_penalty",
         "submit_proposal",
     ]
-    for definition in definitions:
+    for definition in definitions[1:]:
         assert definition.get("strict") is True
         assert definition.get("description")
     json.dumps(definitions)  # must be serializable as is
 
 
-def test_schemas_close_every_object_and_use_only_supported_keywords() -> None:
+def test_local_schemas_close_every_object_and_use_only_supported_keywords() -> None:
     unsupported = {"default", "minimum", "exclusiveMinimum", "minLength", "maxLength", "pattern"}
-    for definition in make_registry().definitions():
+    for definition in make_registry().definitions()[1:]:
         for node in nodes(definition["input_schema"]):
             assert not unsupported & node.keys()
             if node.get("type") == "object":
@@ -104,11 +135,22 @@ def test_proposal_schema_requires_every_field() -> None:
 # --- Execution -----------------------------------------------------------------------------
 
 
-def test_get_booking_returns_the_booking_and_normalizes_the_pnr() -> None:
-    content, is_error = make_registry().execute("get_booking", {"pnr": " abc234 "})
+def test_get_booking_runs_in_the_server_and_its_result_can_be_parsed() -> None:
+    content, is_error = make_registry().execute("get_booking", {"pnr": "ABC234"})
 
     assert not is_error
-    assert Booking.model_validate_json(content) == BOOKING
+    masked = BOOKING.model_copy(update={"email": "a***@example.com"})
+    assert parse_booking(content) == masked
+
+
+def test_get_booking_rejects_an_input_that_is_not_an_object() -> None:
+    assert make_registry().execute("get_booking", "ABC234").is_error
+
+
+def test_calculate_penalty_normalizes_the_pnr() -> None:
+    tool_input = {"pnr": " abc234 ", "request_type": "refund"}
+
+    assert not make_registry().execute("calculate_penalty", tool_input).is_error
 
 
 @pytest.mark.parametrize(
@@ -123,7 +165,6 @@ def test_missing_pnr_is_an_error_result(name: str, tool_input: dict[str, Any]) -
 
     assert is_error
     assert "ZZZ999" in content
-    assert "escalate" in content
 
 
 def test_search_passes_the_filters_and_returns_citable_sections() -> None:
@@ -232,10 +273,15 @@ def test_submit_proposal_rejects_an_invalid_proposal(changes: dict[str, Any], me
 
 @pytest.mark.parametrize(
     ("tool_input", "field"),
-    [({}, "pnr"), ({"pnr": "ABC"}, "pnr"), ({"pnr": "ABC234", "x": 1}, "x"), ("ABC234", "input")],
+    [
+        ({"request_type": "refund"}, "pnr"),
+        ({"pnr": "ABC", "request_type": "refund"}, "pnr"),
+        ({"pnr": "ABC234", "request_type": "refund", "x": 1}, "x"),
+        ("ABC234", "input"),
+    ],
 )
 def test_invalid_input_is_an_error_that_names_the_field(tool_input: object, field: str) -> None:
-    content, is_error = make_registry().execute("get_booking", tool_input)
+    content, is_error = make_registry().execute("calculate_penalty", tool_input)
 
     assert is_error
     assert f"{field}: " in content
@@ -247,15 +293,24 @@ def test_unknown_tool_is_an_error_that_lists_the_tools() -> None:
 
     assert is_error
     assert "get_booking" in content
+    assert "submit_proposal" in content
 
 
 def test_unexpected_failures_are_raised() -> None:
-    def broken(pnr: str) -> Booking | None:
-        raise ConnectionError("database down")
+    class BrokenRemote(FakeRemote):
+        def call_tool(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+            raise ToolServerError("connection closed")
 
+    remote = BrokenRemote()
     registry = ToolRegistry(
-        ToolDependencies(find_booking=broken, search_rules=lambda q, f: [], now=REFERENCE_NOW)
+        ToolDependencies(
+            find_booking=lambda pnr: read_booking(remote, pnr),
+            search_rules=lambda question, family: [],
+            now=REFERENCE_NOW,
+        ),
+        remote,
     )
 
-    with pytest.raises(ConnectionError):
-        registry.execute("get_booking", {"pnr": "ABC234"})
+    for name in ("get_booking", "calculate_penalty"):
+        with pytest.raises(ToolServerError):
+            registry.execute(name, {"pnr": "ABC234", "request_type": "refund"})
