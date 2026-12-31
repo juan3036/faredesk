@@ -18,5 +18,28 @@ services:
       timeout: 3s
       retries: 10
 
+  # The MCP server over Streamable HTTP: http://localhost:8000/mcp.
+  # It has no authentication. For local development only.
+  mcp-bookings:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+    environment:
+      # Not the MCP_DATABASE_URL of .env: inside the Compose network the host is postgres:5432.
+      # Development user and password created by db/migrations/003_readonly_user.sql.
+      MCP_DATABASE_URL: postgresql://faredesk_readonly:faredesk_readonly_dev@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}
+    ports:
+      # Bound to localhost only.
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # TCP check: only that the server listens, not that the database is migrated.
+      test: ["CMD", ".venv/bin/python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8000), 2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   postgres_data:

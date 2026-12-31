@@ -1,0 +1,11 @@
+# Allowlist: only what mcp_server/Dockerfile copies, so .env and runs/ never reach an image.
+*
+!pyproject.toml
+!uv.lock
+!src/
+!mcp_server/
+!data/
+data/*
+!data/fare_rules/
+**/__pycache__/
+**/.DS_Store

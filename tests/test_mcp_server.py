@@ -9,7 +9,8 @@ import psycopg
 import pytest
 from mcp import Client, MCPError
 from mcp.types import CallToolResult, ListToolsResult, TextContent, TextResourceContents
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
+from starlette.testclient import TestClient
 
 from booking_data import booking_data
 from faredesk.booking import Booking
@@ -190,3 +191,72 @@ def test_settings_do_not_need_the_api_key(monkeypatch: pytest.MonkeyPatch) -> No
     settings = McpSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.mcp_database_url.get_secret_value() == "postgresql://readonly"
+
+
+def test_the_default_transport_is_stdio() -> None:
+    options = server.parse_options([])
+
+    assert options.transport == "stdio"
+    assert options.host == "127.0.0.1"
+
+
+def test_an_invalid_port_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        server.parse_options(["--transport", "streamable-http", "--port", "70000"])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "transport", "listens"),
+    [([], None, {}), (["--transport", "streamable-http"], "streamable-http", {"port": 8000})],
+    ids=["stdio", "http"],
+)
+def test_run_server_uses_the_transport(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+    transport: str | None,
+    listens: dict[str, int],
+) -> None:
+    seen: list[tuple[str | None, dict[str, Any]]] = []
+
+    def fake_run(transport: str | None = None, **options: Any) -> None:  # noqa: ANN401
+        seen.append((transport, options))
+
+    monkeypatch.setattr(server.mcp, "run", fake_run)
+    server.run_server(server.parse_options(arguments))
+
+    [(used, options)] = seen
+    assert used == transport
+    assert listens.items() <= options.items()
+    if transport:
+        assert options["transport_security"] is server.LOCAL_CLIENTS_ONLY
+
+
+@pytest.mark.parametrize(
+    ("headers", "status"),
+    [
+        ({"Host": "localhost:8000"}, 200),
+        ({"Host": "evil.example:8000"}, 421),
+        ({"Host": "localhost:8000", "Origin": "http://evil.example"}, 403),
+    ],
+    ids=["local", "other-host", "other-origin"],
+)
+def test_http_only_accepts_local_clients(headers: dict[str, str], status: int) -> None:
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    app = server.mcp.streamable_http_app(
+        host="0.0.0.0", transport_security=server.LOCAL_CLIENTS_ONLY
+    )
+    accept = {"Accept": "application/json, text/event-stream"}
+
+    with TestClient(app) as client:
+        response = client.post("/mcp", json=initialize, headers={**accept, **headers})
+
+    assert response.status_code == status

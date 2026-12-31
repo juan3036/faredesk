@@ -8,7 +8,7 @@ It is an early-stage project built without LangChain or LangGraph.
 
 ```bash
 cp .env.example .env          # then set ANTHROPIC_API_KEY
-docker compose up -d          # start Postgres + pgvector
+docker compose up -d          # start Postgres + pgvector and the MCP server
 uv sync                       # install dependencies
 uv run faredesk db-migrate    # apply the SQL files in db/migrations/ that are not applied yet
 uv run faredesk db-seed       # load the sample bookings
@@ -114,7 +114,7 @@ It prints the request type, the decision (`approve`, `deny` or `escalate`), the 
 
 If triage returns `request_type` `other` or `needs_human` true, the case is escalated without calling the agent.
 
-The agent reads bookings only through the [MCP server](#mcp-server): `get_booking` is its tool, and `calculate_penalty` calls it too. `search_fare_rules`, `calculate_penalty` and `submit_proposal` run in the CLI process. By default the CLI launches the server over stdio; set `MCP_SERVER_URL` to use one that is already running over Streamable HTTP.
+The agent reads bookings only through the [MCP server](#mcp-server): `get_booking` is its tool, and `calculate_penalty` calls it too. `search_fare_rules`, `calculate_penalty` and `submit_proposal` run in the CLI process. If `MCP_SERVER_URL` is set, as in `.env.example`, the CLI uses the server that is already running at that address over Streamable HTTP; if it is empty, the CLI launches its own over stdio.
 
 ![Flowchart from the customer message to the proposal: triage, tool registry, agent loop, and the MCP server that supplies the booking](docs/img/agent-flow.png)
 
@@ -138,7 +138,7 @@ A new run refuses to overwrite a reviewed CSV unless you pass `--force`.
 
 ## MCP server
 
-`mcp_server/server.py` is a read-only [MCP](https://modelcontextprotocol.io/) server, `andes-bookings`, that gives any MCP client access to the bookings and the fare rules over stdio:
+`mcp_server/server.py` is a read-only [MCP](https://modelcontextprotocol.io/) server, `andes-bookings`, that gives any MCP client access to the bookings and the fare rules, over stdio (default) or Streamable HTTP:
 
 | Kind | Name | Returns |
 |---|---|---|
@@ -154,4 +154,20 @@ claude mcp add andes-bookings -- uv --directory "$PWD" run python mcp_server/ser
 claude mcp add --scope user andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py # Scope added for the user, so now the mcp is visible from any Claude Code session of the user.
 ```
 
-The server has no authentication: whoever can start it can read every booking.
+### Over Streamable HTTP
+
+The `mcp-bookings` service of `docker-compose.yml` runs the same server at `http://localhost:8000/mcp`:
+
+```bash
+docker compose up -d --build --wait mcp-bookings   # --build picks up changes in the code
+```
+
+To run it without Docker: `uv run python mcp_server/server.py --transport streamable-http`.
+
+> **Local development only.** This endpoint has no authentication: whoever can reach it can read every booking. It is published on `127.0.0.1` only and rejects requests whose `Host` is not localhost. In production it would use OAuth.
+
+# MCP Web Interface
+```bash
+docker compose up -d --wait mcp-bookings     # si no está corriendo
+npx @modelcontextprotocol/inspector
+```

@@ -1,24 +1,28 @@
 """MCP server "andes-bookings": read-only access to the bookings and the fare rules.
 
-Run it with `uv run python mcp_server/server.py`. It speaks MCP over stdio, so stdout belongs to
-the protocol: anything else written there corrupts the session. Log to stderr and never print.
+Run it with `uv run python mcp_server/server.py`. By default it speaks MCP over stdio, so stdout
+belongs to the protocol: anything else written there corrupts the session. Log to stderr and
+never print. With `--transport streamable-http` it listens on http://HOST:PORT/mcp instead,
+without authentication: for local development only.
 
 The docstrings of the tools and the resource are sent to the client as their descriptions. They
 are prompt text, written for the model.
 """
 
+import argparse
 import logging
 import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from decimal import Decimal
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 import psycopg
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceNotFoundError, ToolError
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
-from pydantic import AwareDatetime, BaseModel, Field, StringConstraints
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from faredesk.booking import Booking, BookingStatus, CancelledBy, FareFamily, TravelOutcome
 from faredesk.config import McpSettings
@@ -192,6 +196,49 @@ def fare_rules(doc_id: str) -> str:
     return paths[doc_id].read_text(encoding="utf-8")
 
 
+# --- Command line --------------------------------------------------------------------------
+
+# Without authentication, a website could reach the server through the user's browser (DNS
+# rebinding). The SDK checks these headers by itself only when the host is localhost, and in the
+# container it is 0.0.0.0.
+LOCAL_CLIENTS_ONLY = TransportSecuritySettings(
+    allowed_hosts=["localhost:*", "127.0.0.1:*"],
+    allowed_origins=["http://localhost:*", "http://127.0.0.1:*"],
+)
+
+
+class ServerOptions(BaseModel):
+    """The command-line arguments. host and port are only used by streamable-http."""
+
+    model_config = ConfigDict(frozen=True)
+
+    transport: Literal["stdio", "streamable-http"]
+    host: str
+    port: int = Field(ge=1, le=65535)
+
+
+def parse_options(arguments: Sequence[str] | None = None) -> ServerOptions:
+    """Read the options from arguments, or from the command line if it is None."""
+    parser = argparse.ArgumentParser(description="MCP server with read-only access to bookings.")
+    parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8000)
+    return ServerOptions.model_validate(vars(parser.parse_args(arguments)))
+
+
+def run_server(options: ServerOptions) -> None:
+    """Serve until the client disconnects (stdio) or the process is stopped (streamable-http)."""
+    if options.transport == "stdio":
+        mcp.run()
+    else:
+        mcp.run(
+            "streamable-http",
+            host=options.host,
+            port=options.port,
+            transport_security=LOCAL_CLIENTS_ONLY,
+        )
+
+
 def configure_logging() -> None:
     """Send every log record to stderr."""
     logging.basicConfig(
@@ -203,4 +250,4 @@ def configure_logging() -> None:
 
 if __name__ == "__main__":
     configure_logging()
-    mcp.run()
+    run_server(parse_options())
