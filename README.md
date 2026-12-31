@@ -151,8 +151,9 @@ It connects as `faredesk_readonly`, a Postgres user that can only `SELECT` from 
 ```bash
 uv run mcp dev mcp_server/server.py                                                # MCP Inspector (needs npx)
 claude mcp add andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py  # Claude Code -- local, only faredesk can see the mcp
-claude mcp add --scope user andes-bookings -- uv --directory "$PWD" run python mcp_server/server.py # Scope added for the user, so now the mcp is visible from any Claude Code session of the user.
 ```
+
+Keep the default local scope. With `--scope user`, every Claude Code session of yours could read the bookings, including sessions in projects with untrusted content.
 
 ### Over Streamable HTTP
 

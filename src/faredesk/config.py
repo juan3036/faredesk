@@ -6,6 +6,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 # src/faredesk/config.py -> the repository root is two levels above this package.
 REPOSITORY_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
+# Both classes set hide_input_in_errors: when a setting is missing, Pydantic quotes the rest of
+# .env in the error, and passwords and API keys would end up in the logs.
+
 
 class Settings(BaseSettings):
     """Application settings, read from environment variables and the .env file."""
@@ -15,6 +18,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     anthropic_api_key: SecretStr
@@ -34,6 +38,7 @@ class McpSettings(BaseSettings):
         env_file_encoding="utf-8",
         env_ignore_empty=True,
         extra="ignore",
+        hide_input_in_errors=True,
     )
 
     mcp_database_url: SecretStr

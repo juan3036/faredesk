@@ -10,11 +10,12 @@ import pytest
 from mcp import Client, MCPError
 from mcp.types import CallToolResult, ListToolsResult, TextContent, TextResourceContents
 from pydantic import SecretStr, ValidationError
+from pydantic_settings import BaseSettings
 from starlette.testclient import TestClient
 
 from booking_data import booking_data
 from faredesk.booking import Booking
-from faredesk.config import McpSettings
+from faredesk.config import McpSettings, Settings
 from faredesk.rag.ingest import FARE_RULES_DIR
 from mcp_server import server
 
@@ -34,7 +35,7 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         seen.append(pnr)
         return BOOKING if pnr == BOOKING.pnr else None
 
-    def fake_fetch_by_email(connection: object, email: str) -> list[Booking]:
+    def fake_fetch_by_email(connection: object, email: str, limit: int) -> list[Booking]:
         seen.append(email)
         return [BOOKING] if email == BOOKING.email else []
 
@@ -122,11 +123,43 @@ def test_list_bookings_by_email_is_explicit_when_empty(lookups: list[str]) -> No
     result = call("list_bookings_by_email", email="nobody@example.com")
 
     assert not result.is_error
-    assert result.structured_content == {"bookings": []}
+    assert result.structured_content == {"bookings": [], "truncated": False}
     assert "bookings" in text(result)
 
 
-@pytest.mark.parametrize("email", ["", "ana", "ana@", "@example.com", "ana@example", "a b@c.com"])
+@pytest.mark.parametrize(
+    ("stored", "truncated"),
+    [(server.MAX_LISTED_BOOKINGS, False), (server.MAX_LISTED_BOOKINGS + 5, True)],
+    ids=["at-the-limit", "over-the-limit"],
+)
+def test_list_bookings_by_email_says_when_it_is_truncated(
+    lookups: list[str], monkeypatch: pytest.MonkeyPatch, stored: int, truncated: bool
+) -> None:
+    def fetch(connection: object, email: str, limit: int) -> list[Booking]:
+        return [BOOKING] * min(stored, limit)
+
+    monkeypatch.setattr(server, "fetch_bookings_by_email", fetch)
+    result = call("list_bookings_by_email", email=BOOKING.email)
+
+    assert result.structured_content is not None
+    assert len(result.structured_content["bookings"]) == server.MAX_LISTED_BOOKINGS
+    assert result.structured_content["truncated"] is truncated
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "",
+        "ana",
+        "ana@",
+        "@example.com",
+        "ana@example",
+        "a b@c.com",
+        "a\x00b@example.com",
+        "ana@exa\x00mple.com",
+        "ana@example.c\x7fom",
+    ],
+)
 def test_list_bookings_by_email_rejects_an_invalid_email(lookups: list[str], email: str) -> None:
     assert call("list_bookings_by_email", email=email).is_error
     assert lookups == []
@@ -191,6 +224,40 @@ def test_settings_do_not_need_the_api_key(monkeypatch: pytest.MonkeyPatch) -> No
     settings = McpSettings(_env_file=None)  # pyright: ignore[reportCallIssue]
 
     assert settings.mcp_database_url.get_secret_value() == "postgresql://readonly"
+
+
+@pytest.mark.parametrize("settings", [McpSettings, Settings])
+def test_a_missing_setting_does_not_reveal_the_others(
+    settings: type[BaseSettings], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in ("MCP_DATABASE_URL", "DATABASE_URL", "ANTHROPIC_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    env_file = tmp_path / ".env"
+    env_file.write_text("POSTGRES_PASSWORD=hunter2\n", encoding="utf-8")
+
+    with pytest.raises(ValidationError) as caught:
+        settings(_env_file=env_file)  # pyright: ignore[reportCallIssue]
+
+    assert "Field required" in str(caught.value)
+    assert "hunter2" not in str(caught.value)
+
+
+def test_main_fails_before_serving_if_the_settings_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served: list[server.ServerOptions] = []
+    monkeypatch.delenv("MCP_DATABASE_URL", raising=False)
+    monkeypatch.setitem(McpSettings.model_config, "env_file", None)
+    monkeypatch.setattr(server, "configure_logging", lambda: None)
+    monkeypatch.setattr(server, "run_server", served.append)
+
+    with pytest.raises(ValidationError):
+        server.main([])
+    assert served == []
+
+    monkeypatch.setenv("MCP_DATABASE_URL", "postgresql://readonly")
+    server.main([])
+    assert [options.transport for options in served] == ["stdio"]
 
 
 def test_the_default_transport_is_stdio() -> None:

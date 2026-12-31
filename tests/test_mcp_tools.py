@@ -114,8 +114,9 @@ def test_the_subprocess_gets_only_its_own_setting(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.integration
-def test_stdio_server_lists_its_tools_and_answers() -> None:
+def test_stdio_server_lists_its_tools_and_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     """Launches the real server. It needs no database: the invalid PNR is rejected before it."""
+    monkeypatch.setenv("MCP_DATABASE_URL", "postgresql://unused")
     with connect_mcp(stdio_server()) as tools:
         definitions = {definition["name"]: definition for definition in tools.definitions()}
         invalid = tools.call_tool("get_booking", {"pnr": "ABC"})

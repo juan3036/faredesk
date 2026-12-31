@@ -53,11 +53,13 @@ def fetch_booking(connection: psycopg.Connection, pnr: str) -> Booking | None:
         return cursor.execute(query, {"pnr": pnr}).fetchone()
 
 
-def fetch_bookings_by_email(connection: psycopg.Connection, email: str) -> list[Booking]:
-    """Read the bookings of one email, ignoring case, earliest departure first."""
+def fetch_bookings_by_email(
+    connection: psycopg.Connection, email: str, limit: int
+) -> list[Booking]:
+    """Read up to limit bookings of one email, ignoring case, earliest departure first."""
     query = sql.SQL(
         "SELECT {columns} FROM bookings WHERE lower(email) = lower(%(email)s) "
-        "ORDER BY departure_at, pnr"
+        "ORDER BY departure_at, pnr LIMIT %(limit)s"
     ).format(columns=sql.SQL(", ").join(map(sql.Identifier, Booking.model_fields)))
     with connection.cursor(row_factory=class_row(Booking)) as cursor:
-        return cursor.execute(query, {"email": email}).fetchall()
+        return cursor.execute(query, {"email": email, "limit": limit}).fetchall()

@@ -41,12 +41,13 @@ Pnr = Annotated[
     Field(description="Booking reference: exactly 6 letters or digits, for example ABC234."),
 ]
 # A shape check, not full RFC 5322: the email is only compared with the ones in the database.
+# Control characters are excluded because Postgres rejects NUL, which would look like an outage.
 Email = Annotated[
     str,
     StringConstraints(
         strip_whitespace=True,
         max_length=254,
-        pattern=r"^[^@\s]+@[^@\s.]+(\.[^@\s.]+)+$",
+        pattern=(r"^[^@\s\x00-\x1f\x7f]+@[^@\s.\x00-\x1f\x7f]+(\.[^@\s.\x00-\x1f\x7f]+)+$"),
     ),
     Field(description="Full email address of the passenger, for example ana@example.com."),
 ]
@@ -111,7 +112,11 @@ class BookingList(BaseModel):
     """An object, not a bare list, so that "no bookings" is explicit instead of empty content."""
 
     bookings: list[BookingSummary]
+    truncated: bool = Field(description="True if the passenger has more bookings than the listed.")
 
+
+# The most bookings that one call to list_bookings_by_email returns.
+MAX_LISTED_BOOKINGS = 50
 
 # --- Server --------------------------------------------------------------------------------
 
@@ -169,14 +174,20 @@ def list_bookings_by_email(email: Email) -> BookingList:
 
     Returns the PNR, route, departure time and status of each booking, earliest departure first.
     The email must be complete and is matched exactly, ignoring case: partial or masked addresses
-    find nothing. An empty list means that no booking has that email. Call get_booking with a
-    PNR from the list to read the fare, the price and the other details.
+    find nothing. An empty list means that no booking has that email. If truncated is true, the
+    passenger has more bookings than the ones listed. Call get_booking with a PNR from the list
+    to read the fare, the price and the other details.
     """
     with readonly_connection() as connection:
-        bookings = fetch_bookings_by_email(connection, email)
+        # One more than the maximum, to know if any booking is left out.
+        found = fetch_bookings_by_email(connection, email, MAX_LISTED_BOOKINGS + 1)
+    bookings = found[:MAX_LISTED_BOOKINGS]
     # The email is personal data, so only the count is logged.
     logger.info("list_bookings_by_email found %d booking(s)", len(bookings))
-    return BookingList(bookings=[BookingSummary.from_booking(booking) for booking in bookings])
+    return BookingList(
+        bookings=[BookingSummary.from_booking(booking) for booking in bookings],
+        truncated=len(found) > MAX_LISTED_BOOKINGS,
+    )
 
 
 @mcp.resource("fare-rules://{doc_id}", mime_type="text/markdown")
@@ -248,6 +259,13 @@ def configure_logging() -> None:
     )
 
 
-if __name__ == "__main__":
+def main(arguments: Sequence[str] | None = None) -> None:
+    """Start the server, or fail at once if its settings are missing."""
     configure_logging()
-    run_server(parse_options())
+    options = parse_options(arguments)
+    McpSettings()  # pyright: ignore[reportCallIssue]  # values come from the environment
+    run_server(options)
+
+
+if __name__ == "__main__":
+    main()
